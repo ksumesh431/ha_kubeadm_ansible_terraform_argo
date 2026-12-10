@@ -1,0 +1,6 @@
+---
+- name: Join the worker nodes
+  hosts: workers
+  gather_facts: true
+  roles:
+    - worker_join

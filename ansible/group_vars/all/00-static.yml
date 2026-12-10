@@ -1,0 +1,100 @@
+# ------------------------------------------------------------------------------
+# Static Step 2 settings and exact pins. Nothing here is derived from AWS; the
+# AWS-derived values live in 10-terraform.yml, generated from terraform output.
+# ------------------------------------------------------------------------------
+
+# repo_root is passed by scripts/run-playbook.sh. The fallback keeps direct
+# `ansible-playbook site.yml` invocations working: playbooks live in ansible/,
+# so their dirname is the repository root.
+repo_root: "{{ lookup('env', 'POC2_REPO_ROOT') | default(playbook_dir | dirname, true) }}"
+pki_dir: "{{ repo_root }}/.pki"
+state_dir: "{{ repo_root }}/.state"
+
+# ------------------------------------------------------------------------------
+# Kubernetes
+# ------------------------------------------------------------------------------
+# 1.36.8 is the Cilium-1.20.5-tested line. kubeadm 1.36 bundles etcd 3.7.0 and
+# pause 3.10.2, which is why those two versions are pinned below.
+kubernetes_version: "1.36.8"
+kubernetes_apt_repo: "https://pkgs.k8s.io/core:/stable:/v1.36/deb/"
+kubernetes_apt_keyring: /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+containerd_sandbox_image: "registry.k8s.io/pause:3.10.2"
+
+pod_subnet: "10.244.0.0/16"
+service_subnet: "10.96.0.0/12"
+
+# ------------------------------------------------------------------------------
+# etcd (systemd, external to the control plane)
+# ------------------------------------------------------------------------------
+etcd_version: "3.7.4"
+etcd_sha256: "a0d47d07d081c12611fe69dc81a16ae8dd758401c0fe3a83d508823a1dac558e"
+etcd_initial_cluster_token: "poc2-etcd-cluster"
+etcd_quota_backend_bytes: "2147483648"   # 2 GiB against a 20 GB volume
+
+# Certificate lifetimes: CA 10 years, leaves 5 years (Step 2 decision).
+etcd_ca_validity: "+3650d"
+etcd_leaf_validity: "+1825d"
+
+# ------------------------------------------------------------------------------
+# Helm and Cilium
+# ------------------------------------------------------------------------------
+helm_version: "4.3.3"
+helm_sha256: "6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656"
+helm_install_path: /usr/local/bin/helm
+
+cilium_version: "1.20.5"
+cilium_repo_name: cilium
+cilium_repo_url: "https://helm.cilium.io/"
+cilium_release_name: cilium
+cilium_namespace: kube-system
+# Hubble is enabled by default in Cilium 1.20.5; off here to keep relay and UI
+# off two 2 GiB workers. Enable later if observability is needed.
+cilium_hubble_enabled: false
+cilium_operator_replicas: 1
+
+# ------------------------------------------------------------------------------
+# kubeadm bootstrap material
+#
+# Generated once into .state/ (0600, gitignored) so re-runs are deterministic.
+# Token TTL is 0 (never expires) as agreed; the certificate key is 32 bytes hex.
+# ------------------------------------------------------------------------------
+kubeadm_token_id: "{{ lookup('password', state_dir + '/token-id length=6 chars=abcdefghijklmnopqrstuvwxyz0123456789') }}"
+kubeadm_token_secret: "{{ lookup('password', state_dir + '/token-secret length=16 chars=abcdefghijklmnopqrstuvwxyz0123456789') }}"
+kubeadm_token: "{{ kubeadm_token_id }}.{{ kubeadm_token_secret }}"
+
+# ------------------------------------------------------------------------------
+# Roles, kubeadm configuration and client certificates
+# ------------------------------------------------------------------------------
+
+# Shared by init and (via the kubeadm-config ConfigMap) by joins.
+kubeadm_cluster_configuration:
+  apiVersion: kubeadm.k8s.io/v1beta4
+  kind: ClusterConfiguration
+  clusterName: "{{ cluster_name }}"
+  kubernetesVersion: "v{{ kubernetes_version }}"
+  controlPlaneEndpoint: "{{ control_plane_endpoint }}"
+  networking:
+    podSubnet: "{{ pod_subnet }}"
+    serviceSubnet: "{{ service_subnet }}"
+  etcd:
+    external:
+      endpoints: "{{ etcd_endpoints }}"
+      caFile: /etc/kubernetes/pki/etcd/ca.crt
+      certFile: /etc/kubernetes/pki/apiserver-etcd-client.crt
+      keyFile: /etc/kubernetes/pki/apiserver-etcd-client.key
+  apiServer:
+    certSANs: "{{ [nlb_dns_name] + control_plane_private_ips + ['127.0.0.1'] }}"
+
+etcd_client_certs:
+  - { key: healthcheck-client, cn: kube-etcd-healthcheck-client }
+  - { key: apiserver-etcd-client, cn: kube-apiserver-etcd-client }
+  - { key: admin, cn: root }
+
+# Real newline, so multi-document kubeadm configs are valid YAML. Writing
+# join('---\n') inside a folded YAML scalar keeps the backslash literal.
+kubeadm_doc_separator: "---\n"
+
+# ------------------------------------------------------------------------------
+# Validation
+# ------------------------------------------------------------------------------
+connectivity_test_image: "busybox:1.36.1"

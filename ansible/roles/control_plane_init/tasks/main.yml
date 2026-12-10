@@ -1,0 +1,122 @@
+---
+# First control-plane node only (control_plane[0]).
+#
+# kubeadm does not manage etcd certificates in external-etcd mode, so only the
+# CA certificate and the apiserver client credential are placed here. The etcd
+# CA private key stays on the controller.
+
+- name: Ensure the control-plane PKI directories exist
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0755"
+  loop:
+    - /etc/kubernetes/pki/etcd
+    - /etc/poc2
+    - /etc/poc2/pki
+
+- name: Place the etcd CA certificate for the apiserver
+  ansible.builtin.copy:
+    src: "{{ pki_dir }}/etcd/ca.crt"
+    dest: /etc/kubernetes/pki/etcd/ca.crt
+    mode: "0644"
+
+- name: Place the apiserver etcd client credential
+  ansible.builtin.copy:
+    src: "{{ pki_dir }}/etcd/clients/apiserver-etcd-client.{{ item }}"
+    dest: "/etc/kubernetes/pki/apiserver-etcd-client.{{ item }}"
+    mode: "{{ '0600' if item == 'key' else '0644' }}"
+  loop:
+    - crt
+    - key
+
+- name: Place the etcd CA and operator client credential for validation and Step 4
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { src: "{{ pki_dir }}/etcd/ca.crt", dest: /etc/poc2/pki/ca.crt, mode: "0644" }
+    - { src: "{{ pki_dir }}/etcd/clients/admin.crt", dest: /etc/poc2/pki/admin.crt, mode: "0644" }
+    - { src: "{{ pki_dir }}/etcd/clients/admin.key", dest: /etc/poc2/pki/admin.key, mode: "0600" }
+  loop_control:
+    label: "{{ item.dest }}"
+
+- name: Render the kubeadm init configuration
+  ansible.builtin.copy:
+    dest: /etc/poc2/kubeadm-init.yaml
+    mode: "0600"
+    content: "{{ [kubeadm_init_configuration, kubeadm_cluster_configuration] | map('to_nice_yaml') | join(kubeadm_doc_separator) }}"
+
+# kubeadm cannot pin a certificate key together with --config (it rejects mixing
+# them on both `init` and `init phase upload-certs`), so the reusable control-plane
+# PKI is distributed the same way --upload-certs would ship it: fetched from the
+# first control plane and placed on the joining ones. Joins then run with no
+# certificate key, which makes kubeadm skip the cert download entirely.
+- name: Check whether the control plane is already initialised
+  ansible.builtin.stat:
+    path: /etc/kubernetes/admin.conf
+  register: admin_conf
+
+- name: Initialise the cluster with an external etcd control plane
+  ansible.builtin.command:
+    cmd: >-
+      kubeadm init --config /etc/poc2/kubeadm-init.yaml
+      --skip-phases=addon/kube-proxy
+  when: not admin_conf.stat.exists
+  register: kubeadm_init
+  changed_when: kubeadm_init is changed
+
+- name: Fetch the reusable control-plane PKI to the controller
+  ansible.builtin.fetch:
+    src: "/etc/kubernetes/pki/{{ item }}"
+    dest: "{{ state_dir }}/cp-pki/"
+    flat: true
+  loop:
+    - ca.crt
+    - ca.key
+    - front-proxy-ca.crt
+    - front-proxy-ca.key
+    - sa.key
+    - sa.pub
+
+- name: Ensure the root kubeconfig directory exists
+  ansible.builtin.file:
+    path: /root/.kube
+    state: directory
+    mode: "0700"
+
+- name: Install the admin kubeconfig for root
+  ansible.builtin.copy:
+    src: /etc/kubernetes/admin.conf
+    dest: /root/.kube/config
+    remote_src: true
+    mode: "0600"
+
+- name: Compute the cluster CA hash used by join discovery
+  ansible.builtin.shell:
+    cmd: |
+      set -o pipefail
+      openssl x509 -pubkey -noout -in /etc/kubernetes/pki/ca.crt \
+        | openssl pkey -pubin -outform der \
+        | openssl dgst -sha256 -hex | awk '{print $NF}'
+    executable: /bin/bash
+  register: ca_pubkey_hash
+  changed_when: false
+
+- name: Publish the CA hash for the joining nodes
+  ansible.builtin.set_fact:
+    ca_cert_hash: "sha256:{{ ca_pubkey_hash.stdout | trim }}"
+
+# Persisted so cp/worker join playbooks can run in a separate invocation from the
+# one that initialised the cluster. .state/ is gitignored.
+- name: Persist the CA hash on the controller for later joins
+  ansible.builtin.copy:
+    content: "sha256:{{ ca_pubkey_hash.stdout | trim }}\n"
+    dest: "{{ state_dir }}/ca-cert-hash"
+    mode: "0644"
+  delegate_to: localhost
+
+- name: Report the control-plane endpoint the cluster is using
+  ansible.builtin.debug:
+    msg: "kube-apiserver published behind {{ control_plane_endpoint }}"

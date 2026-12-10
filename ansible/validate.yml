@@ -1,0 +1,260 @@
+---
+# Step 2 validation gate. Every check maps to a numbered item in
+# K8S_IAC_RUNBOOK.md Step 2. etcd checks run on an etcd member because etcdctl
+# is deliberately not installed on the control planes.
+
+- name: Validate the external etcd cluster
+  hosts: etcd[0]
+  gather_facts: false
+  tasks:
+    - name: Read the etcd membership
+      ansible.builtin.command:
+        cmd: >-
+          /usr/local/bin/etcdctl --endpoints={{ etcd_endpoints | join(',') }}
+          --cacert=/etc/etcd/ca.crt
+          --cert=/etc/etcd/admin.crt
+          --key=/etc/etcd/admin.key
+          member list -w json
+      register: etcd_members_raw
+      changed_when: false
+
+    - name: Assert the etcd cluster is the expected three named members
+      ansible.builtin.assert:
+        that:
+          - etcd_members_json.members | length == 3
+          - etcd_members_json.members | map(attribute='name') | sort | list == ['etcd-1', 'etcd-2', 'etcd-3']
+        fail_msg: >-
+          etcd membership is not the expected three named members:
+          {{ etcd_members_json.members | map(attribute='name') | list }}
+        success_msg: "etcd member list shows etcd-1, etcd-2, etcd-3"
+      vars:
+        etcd_members_json: "{{ etcd_members_raw.stdout | from_json }}"
+
+    - name: Read etcd endpoint status
+      ansible.builtin.command:
+        cmd: >-
+          /usr/local/bin/etcdctl --endpoints={{ etcd_endpoints | join(',') }}
+          --cacert=/etc/etcd/ca.crt
+          --cert=/etc/etcd/admin.crt
+          --key=/etc/etcd/admin.key
+          endpoint status -w json
+      register: etcd_status_raw
+      changed_when: false
+
+    - name: Assert a single elected etcd leader
+      ansible.builtin.assert:
+        that:
+          - etcd_leaders | length == 1
+          - etcd_leaders[0] != 0
+        fail_msg: "etcd does not report exactly one leader: {{ etcd_leaders }}"
+        success_msg: "etcd reports a single elected leader"
+      vars:
+        etcd_leaders: >-
+          {{ etcd_status_raw.stdout | from_json
+             | map(attribute='Status')
+             | map(attribute='leader')
+             | unique | list }}
+
+    - name: Check etcd endpoint health
+      ansible.builtin.command:
+        cmd: >-
+          /usr/local/bin/etcdctl --endpoints={{ etcd_endpoints | join(',') }}
+          --cacert=/etc/etcd/ca.crt
+          --cert=/etc/etcd/admin.crt
+          --key=/etc/etcd/admin.key
+          endpoint health
+      register: etcd_health
+      changed_when: false
+      failed_when: false
+
+    - name: Assert every etcd endpoint is healthy
+      ansible.builtin.assert:
+        that:
+          - etcd_health.rc == 0
+          - "'unhealthy' not in etcd_health.stdout"
+        fail_msg: "etcd health check failed:\n{{ etcd_health.stdout }}\n{{ etcd_health.stderr }}"
+        success_msg: "all three etcd endpoints are healthy"
+
+# ------------------------------------------------------------------------------
+
+- name: Validate the cluster through the NLB endpoint
+  hosts: control_plane[0]
+  gather_facts: false
+  tasks:
+    - name: Read node readiness through the NLB endpoint
+      ansible.builtin.shell:
+        cmd: |
+          set -o pipefail
+          kubectl --kubeconfig /etc/kubernetes/admin.conf get nodes -o json | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          ready = [n["metadata"]["name"] for n in data["items"]
+                   if any(c["type"] == "Ready" and c["status"] == "True"
+                          for c in n["status"]["conditions"])]
+          print(len(data["items"]), len(ready))
+          print(" ".join(sorted(ready)))'
+        executable: /bin/bash
+      register: node_state
+      changed_when: false
+      retries: 6
+      delay: 10
+      until: node_state.rc == 0
+
+    - name: Assert all five nodes are Ready
+      ansible.builtin.assert:
+        that:
+          - node_state.stdout_lines[0].split()[0] | int == 5
+          - node_state.stdout_lines[0].split()[1] | int == 5
+          - node_state.stdout_lines[1].split() | sort == ['cp-1', 'cp-2', 'cp-3', 'worker-1', 'worker-2']
+        fail_msg: "node readiness is not 5/5:\n{{ node_state.stdout }}"
+        success_msg: "3 control planes and 2 workers are Ready via the NLB endpoint"
+
+    - name: Read kube-system pod state
+      ansible.builtin.shell:
+        cmd: |
+          set -o pipefail
+          kubectl --kubeconfig /etc/kubernetes/admin.conf -n kube-system get pods -o json | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          bad = [p["metadata"]["name"] for p in data["items"] if p["status"].get("phase") != "Running"]
+          print(len(data["items"]))
+          print(" ".join(bad))'
+        executable: /bin/bash
+      register: pod_state
+      changed_when: false
+      retries: 6
+      delay: 10
+      until: pod_state.rc == 0
+
+    - name: Assert every kube-system pod is Running
+      ansible.builtin.assert:
+        that:
+          - pod_state.stdout_lines[1] | default('') | trim == ''
+        fail_msg: "not all kube-system pods are Running:\n{{ pod_state.stdout }}"
+        success_msg: "all kube-system pods (cilium, cilium-operator, coredns) are Running"
+
+    - name: Read Cilium status from the agent DaemonSet
+      ansible.builtin.command:
+        cmd: >-
+          kubectl --kubeconfig /etc/kubernetes/admin.conf -n kube-system
+          exec ds/cilium -- cilium status --brief
+      register: cilium_status
+      changed_when: false
+      retries: 12
+      delay: 10
+      until: cilium_status.rc == 0
+
+    - name: Assert Cilium reports OK
+      ansible.builtin.assert:
+        that:
+          - "'OK' in cilium_status.stdout"
+        fail_msg: "cilium status did not report OK: {{ cilium_status.stdout }}"
+        success_msg: "cilium status reports OK"
+
+    - name: Create the cross-node connectivity test pods
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          kubectl --kubeconfig /etc/kubernetes/admin.conf apply -f - <<'EOF'
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: poc2-conn-a
+            labels:
+              app: poc2-conn
+          spec:
+            nodeSelector:
+              kubernetes.io/hostname: worker-1
+            containers:
+              - name: c
+                image: {{ connectivity_test_image }}
+                command: ["sleep", "3600"]
+          ---
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: poc2-conn-b
+            labels:
+              app: poc2-conn
+          spec:
+            nodeSelector:
+              kubernetes.io/hostname: worker-2
+            containers:
+              - name: c
+                image: {{ connectivity_test_image }}
+                command: ["sleep", "3600"]
+          EOF
+        executable: /bin/bash
+      changed_when: true
+
+    - name: Wait for the connectivity pods to be Ready
+      ansible.builtin.command:
+        cmd: >-
+          kubectl --kubeconfig /etc/kubernetes/admin.conf wait
+          --for=condition=Ready pod/{{ item }} --timeout=240s
+      loop:
+        - poc2-conn-a
+        - poc2-conn-b
+      changed_when: false
+
+    - name: Read the second pod address
+      ansible.builtin.command:
+        cmd: >-
+          kubectl --kubeconfig /etc/kubernetes/admin.conf get pod poc2-conn-b
+          -o jsonpath={.status.podIP}
+      register: pod_b_ip
+      changed_when: false
+      retries: 10
+      delay: 5
+      until: pod_b_ip.stdout | trim | length > 0
+
+    - name: Ping from worker-1 to worker-2 across the Cilium overlay
+      ansible.builtin.command:
+        cmd: >-
+          kubectl --kubeconfig /etc/kubernetes/admin.conf exec poc2-conn-a --
+          ping -c 3 {{ pod_b_ip.stdout | trim }}
+      register: pod_ping
+      changed_when: false
+      retries: 5
+      delay: 5
+      until: pod_ping.rc == 0
+
+    - name: Assert cross-node pod-to-pod connectivity works
+      ansible.builtin.assert:
+        that:
+          - pod_ping.rc == 0
+          - "' 0% packet loss' in pod_ping.stdout"
+        fail_msg: "cross-node ping failed:\n{{ pod_ping.stdout }}"
+        success_msg: "worker-1 pod reached worker-2 pod with 0% packet loss"
+
+    - name: Remove the connectivity test pods
+      ansible.builtin.command:
+        cmd: >-
+          kubectl --kubeconfig /etc/kubernetes/admin.conf delete pod
+          poc2-conn-a poc2-conn-b --ignore-not-found
+      changed_when: false
+      failed_when: false
+
+# ------------------------------------------------------------------------------
+
+- name: Validate the NLB target health from the controller
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Read target health from the API target group
+      ansible.builtin.command:
+        cmd: >-
+          aws elbv2 describe-target-health --region {{ aws_region }}
+          --target-group-arn {{ target_group_arn }}
+          --query "TargetHealthDescriptions[].TargetHealth.State" --output text
+      register: tg_health
+      changed_when: false
+
+    - name: Assert all three API targets are healthy
+      ansible.builtin.assert:
+        that:
+          - tg_health.stdout.split() | length == 3
+          - tg_health.stdout.split() | unique == ['healthy']
+        fail_msg: "NLB targets are not all healthy: {{ tg_health.stdout }}"
+        success_msg: "all three control planes are healthy NLB targets on 6443"

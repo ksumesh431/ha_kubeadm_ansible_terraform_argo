@@ -1,0 +1,33 @@
+---
+- name: Install and start the external etcd members
+  hosts: etcd
+  gather_facts: true
+  # Deliberately NOT serial: a 3-member cluster must start all members before
+  # quorum exists, and the unit is Type=notify, so starting one member alone
+  # blocks systemd (and the SSM task) indefinitely. Parallel start forms quorum
+  # in seconds; the health wait below is what proves readiness.
+  roles:
+    - etcd
+
+- name: Wait for a healthy three-member etcd quorum
+  hosts: etcd
+  gather_facts: false
+  run_once: true
+  tasks:
+    - name: Check etcd health across all members
+      ansible.builtin.command:
+        cmd: >-
+          etcdctl --endpoints={{ etcd_endpoints | join(',') }}
+          --cacert=/etc/etcd/ca.crt
+          --cert=/etc/etcd/admin.crt
+          --key=/etc/etcd/admin.key
+          endpoint health
+      register: etcd_health
+      until: etcd_health.rc == 0
+      retries: 30
+      delay: 10
+      changed_when: false
+
+    - name: Show etcd member health
+      ansible.builtin.debug:
+        var: etcd_health.stdout_lines

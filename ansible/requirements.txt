@@ -1,0 +1,15 @@
+# Controller-side Python dependencies for Step 2.
+# Install with: uv pip install -r ansible/requirements.txt
+#
+# ansible-core 2.22.1 requires Python >= 3.13; this controller runs 3.14.
+ansible-core==2.22.1
+
+# AWS SDK used by the amazon.aws.aws_ssm connection plugin and aws_ec2 inventory.
+boto3==1.44.22
+botocore==1.44.22
+
+# community.crypto backend for the etcd PKI role.
+cryptography==51.0.1
+
+jmespath==1.1.0
+requests==2.34.2

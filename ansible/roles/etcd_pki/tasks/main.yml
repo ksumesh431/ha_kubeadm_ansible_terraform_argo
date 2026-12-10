@@ -1,0 +1,198 @@
+---
+# etcd PKI, generated once on the controller and never on the nodes.
+#
+# The CA private key stays in .pki/ (0600, gitignored) and is never copied to any
+# host: kubeadm does not touch etcd certificates in external-etcd mode, so only
+# the CA certificate and the apiserver client credential ever leave this machine.
+
+- name: Create PKI base directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0700"
+  loop:
+    - "{{ pki_dir }}/etcd"
+    - "{{ pki_dir }}/etcd/clients"
+
+- name: Create per-member PKI directories
+  ansible.builtin.file:
+    path: "{{ pki_dir }}/etcd/{{ item.name }}"
+    state: directory
+    mode: "0700"
+  loop: "{{ etcd_members }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+# ------------------------------------------------------------------------------
+# Certificate authority
+# ------------------------------------------------------------------------------
+
+- name: Generate the etcd CA private key
+  community.crypto.openssl_privatekey:
+    path: "{{ pki_dir }}/etcd/ca.key"
+    type: RSA
+    size: 4096
+    mode: "0600"
+
+- name: Generate the etcd CA certificate signing request
+  community.crypto.openssl_csr:
+    path: "{{ pki_dir }}/etcd/ca.csr"
+    privatekey_path: "{{ pki_dir }}/etcd/ca.key"
+    common_name: etcd-ca
+    basic_constraints: ["CA:TRUE"]
+    basic_constraints_critical: true
+    key_usage:
+      - digitalSignature
+      - keyCertSign
+      - cRLSign
+
+- name: Generate the self-signed etcd CA certificate
+  community.crypto.x509_certificate:
+    path: "{{ pki_dir }}/etcd/ca.crt"
+    privatekey_path: "{{ pki_dir }}/etcd/ca.key"
+    csr_path: "{{ pki_dir }}/etcd/ca.csr"
+    provider: selfsigned
+    selfsigned_not_after: "{{ etcd_ca_validity }}"
+    mode: "0644"
+
+# ------------------------------------------------------------------------------
+# Member server and peer certificates
+#
+# SANs come from the static IP plan fixed in Step 1, so a member certificate is
+# valid for exactly one address and cannot silently drift.
+# ------------------------------------------------------------------------------
+
+- name: Generate member server keys
+  community.crypto.openssl_privatekey:
+    path: "{{ pki_dir }}/etcd/{{ item.name }}/server.key"
+    type: RSA
+    size: 4096
+    mode: "0600"
+  loop: "{{ etcd_members }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Generate member server certificate signing requests
+  community.crypto.openssl_csr:
+    path: "{{ pki_dir }}/etcd/{{ item.name }}/server.csr"
+    privatekey_path: "{{ pki_dir }}/etcd/{{ item.name }}/server.key"
+    common_name: "{{ item.name }}"
+    subject_alt_name:
+      - "IP:{{ item.ip }}"
+      - "DNS:{{ item.name }}"
+      - "IP:127.0.0.1"
+      - "DNS:localhost"
+    key_usage:
+      - digitalSignature
+      - keyEncipherment
+    extended_key_usage:
+      - serverAuth
+      - clientAuth
+  loop: "{{ etcd_members }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Sign member server certificates with the etcd CA
+  community.crypto.x509_certificate:
+    path: "{{ pki_dir }}/etcd/{{ item.name }}/server.crt"
+    csr_path: "{{ pki_dir }}/etcd/{{ item.name }}/server.csr"
+    provider: ownca
+    ownca_path: "{{ pki_dir }}/etcd/ca.crt"
+    ownca_privatekey_path: "{{ pki_dir }}/etcd/ca.key"
+    ownca_not_after: "{{ etcd_leaf_validity }}"
+    mode: "0644"
+  loop: "{{ etcd_members }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Generate member peer keys
+  community.crypto.openssl_privatekey:
+    path: "{{ pki_dir }}/etcd/{{ item.name }}/peer.key"
+    type: RSA
+    size: 4096
+    mode: "0600"
+  loop: "{{ etcd_members }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Generate member peer certificate signing requests
+  community.crypto.openssl_csr:
+    path: "{{ pki_dir }}/etcd/{{ item.name }}/peer.csr"
+    privatekey_path: "{{ pki_dir }}/etcd/{{ item.name }}/peer.key"
+    common_name: "{{ item.name }}-peer"
+    subject_alt_name:
+      - "IP:{{ item.ip }}"
+      - "DNS:{{ item.name }}"
+    key_usage:
+      - digitalSignature
+      - keyEncipherment
+    extended_key_usage:
+      - serverAuth
+      - clientAuth
+  loop: "{{ etcd_members }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Sign member peer certificates with the etcd CA
+  community.crypto.x509_certificate:
+    path: "{{ pki_dir }}/etcd/{{ item.name }}/peer.crt"
+    csr_path: "{{ pki_dir }}/etcd/{{ item.name }}/peer.csr"
+    provider: ownca
+    ownca_path: "{{ pki_dir }}/etcd/ca.crt"
+    ownca_privatekey_path: "{{ pki_dir }}/etcd/ca.key"
+    ownca_not_after: "{{ etcd_leaf_validity }}"
+    mode: "0644"
+  loop: "{{ etcd_members }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+# ------------------------------------------------------------------------------
+# Client certificates
+#
+#   healthcheck-client   etcdctl health/status checks
+#   apiserver-etcd-client  kube-apiserver -> etcd (CN is what kubeadm uses)
+#   admin                operator cert for Step 4 member add/remove
+# ------------------------------------------------------------------------------
+
+- name: Generate client keys
+  community.crypto.openssl_privatekey:
+    path: "{{ pki_dir }}/etcd/clients/{{ item.key }}.key"
+    type: RSA
+    size: 4096
+    mode: "0600"
+  loop: "{{ etcd_client_certs }}"
+  loop_control:
+    label: "{{ item.key }}"
+
+- name: Generate client certificate signing requests
+  community.crypto.openssl_csr:
+    path: "{{ pki_dir }}/etcd/clients/{{ item.key }}.csr"
+    privatekey_path: "{{ pki_dir }}/etcd/clients/{{ item.key }}.key"
+    common_name: "{{ item.cn }}"
+    key_usage:
+      - digitalSignature
+      - keyEncipherment
+    extended_key_usage:
+      - clientAuth
+  loop: "{{ etcd_client_certs }}"
+  loop_control:
+    label: "{{ item.key }}"
+
+- name: Sign client certificates with the etcd CA
+  community.crypto.x509_certificate:
+    path: "{{ pki_dir }}/etcd/clients/{{ item.key }}.crt"
+    csr_path: "{{ pki_dir }}/etcd/clients/{{ item.key }}.csr"
+    provider: ownca
+    ownca_path: "{{ pki_dir }}/etcd/ca.crt"
+    ownca_privatekey_path: "{{ pki_dir }}/etcd/ca.key"
+    ownca_not_after: "{{ etcd_leaf_validity }}"
+    mode: "0644"
+  loop: "{{ etcd_client_certs }}"
+  loop_control:
+    label: "{{ item.key }}"
+
+- name: Report the generated certificate inventory
+  ansible.builtin.debug:
+    msg: >-
+      etcd PKI in {{ pki_dir }}/etcd: CA (10y) plus {{ etcd_members | length }} member
+      server/peer pairs and {{ etcd_client_certs | length }} client certificates (5y).

@@ -1,0 +1,18 @@
+#cloud-config
+# Managed by Terraform (poc_2_self_managed). STEP 1 ONLY: hostname, swap off,
+# SSM agent, readiness marker. Node preparation (containerd, kubeadm, kubelet,
+# kernel modules, sysctls) is Step 2 and must not be added here.
+hostname: ${hostname}
+preserve_hostname: false
+manage_etc_hosts: true
+timezone: UTC
+package_update: false
+package_upgrade: false
+
+runcmd:
+  - [sh, -c, "swapoff -a || true"]
+  - [sh, -c, "sed -ri '/[[:space:]]swap[[:space:]]/s/^#?/#/' /etc/fstab"]
+  - [sh, -c, "systemctl list-unit-files | grep -q '^snap.amazon-ssm-agent.amazon-ssm-agent.service' || snap install amazon-ssm-agent --classic"]
+  - [sh, -c, "systemctl enable --now snap.amazon-ssm-agent.amazon-ssm-agent.service"]
+  - [sh, -c, "install -d -m 0755 /etc/poc2"]
+  - [sh, -c, "printf 'role=${role}\\nhostname=${hostname}\\n' > /etc/poc2/step1-ready"]

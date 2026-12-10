@@ -1,0 +1,8 @@
+---
+# containerd and the Kubernetes packages go on the five cluster nodes only.
+# The three etcd nodes get their stack from the etcd role instead.
+- name: Install containerd and the Kubernetes packages
+  hosts: cluster
+  gather_facts: true
+  roles:
+    - kube_packages

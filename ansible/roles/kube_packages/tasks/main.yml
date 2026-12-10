@@ -1,0 +1,125 @@
+---
+# Kubernetes packages and containerd on the five cluster nodes only. The three
+# etcd nodes deliberately get no kubelet or containerd (Step 2 decision: etcd
+# runs as a systemd service, so the k8s stack there would be dead weight).
+
+- name: Ensure apt keyrings directory exists
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    mode: "0755"
+
+- name: Fetch the pkgs.k8s.io release key (armored)
+  ansible.builtin.get_url:
+    url: "{{ kubernetes_apt_repo }}Release.key"
+    dest: /etc/apt/keyrings/kubernetes-apt-keyring.asc
+    mode: "0644"
+
+- name: Dearmor the release key
+  ansible.builtin.command:
+    cmd: >-
+      gpg --dearmor --yes --output {{ kubernetes_apt_keyring }}
+      /etc/apt/keyrings/kubernetes-apt-keyring.asc
+    creates: "{{ kubernetes_apt_keyring }}"
+  changed_when: false
+
+- name: Add the Kubernetes apt repository
+  ansible.builtin.copy:
+    dest: /etc/apt/sources.list.d/kubernetes.list
+    mode: "0644"
+    content: |
+      deb [signed-by={{ kubernetes_apt_keyring }}] {{ kubernetes_apt_repo }} /
+  register: kubernetes_repo
+
+- name: Refresh the apt cache after adding the repository
+  ansible.builtin.apt:
+    update_cache: true
+  when: kubernetes_repo is changed
+
+- name: Install containerd
+  ansible.builtin.apt:
+    name: containerd
+    state: present
+    update_cache: true
+
+- name: Ensure the containerd configuration directory exists
+  ansible.builtin.file:
+    path: /etc/containerd
+    state: directory
+    mode: "0755"
+
+- name: Generate the default containerd configuration
+  ansible.builtin.command: containerd config default
+  register: containerd_default
+  changed_when: false
+  check_mode: false
+
+- name: Patch SystemdCgroup and the pause sandbox image
+  ansible.builtin.copy:
+    dest: /etc/containerd/config.toml
+    mode: "0644"
+    content: >-
+      {{ containerd_default.stdout
+         | regex_replace('(?m)^\s*SystemdCgroup\s*=.*$', '            SystemdCgroup = true')
+         | regex_replace('(?m)^\s*sandbox_image\s*=.*$', '          sandbox_image = "' ~ containerd_sandbox_image ~ '"')
+         | regex_replace('(?m)^(\s*)sandbox\s*=\s*.*pause.*$', '\1sandbox = "' ~ containerd_sandbox_image ~ '"') }}
+  notify: Restart containerd
+
+- name: Flush containerd restarts before asserting its configuration
+  ansible.builtin.meta: flush_handlers
+
+- name: Ensure containerd is enabled and running
+  ansible.builtin.systemd:
+    name: containerd
+    enabled: true
+    state: started
+
+- name: Assert containerd uses the systemd cgroup driver and the kubeadm pause image
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      cfg="$(containerd config dump)"
+      grep -Eq '^[[:space:]]*SystemdCgroup[[:space:]]*=[[:space:]]*true' <<<"$cfg"
+      grep -Eq 'pause:3\.10\.2' <<<"$cfg"
+  args:
+    executable: /bin/bash
+  changed_when: false
+
+- name: Install kubeadm, kubelet and kubectl
+  ansible.builtin.apt:
+    name:
+      - kubeadm
+      - kubelet
+      - kubectl
+    state: present
+    update_cache: true
+
+- name: Assert the installed kubeadm is the pinned version
+  ansible.builtin.command: kubeadm version -o short
+  register: kubeadm_version
+  changed_when: false
+  failed_when: kubeadm_version.stdout | trim != 'v' ~ kubernetes_version
+
+- name: Assert kubelet and kubectl are the same pinned version
+  ansible.builtin.shell:
+    cmd: |
+      set -o pipefail
+      kubelet --version | grep -q "v{{ kubernetes_version }}"
+      kubectl version --client | grep -q "v{{ kubernetes_version }}"
+    executable: /bin/bash
+  changed_when: false
+
+- name: Hold the Kubernetes packages at their installed versions
+  ansible.builtin.dpkg_selections:
+    name: "{{ item }}"
+    selection: hold
+  loop:
+    - kubeadm
+    - kubelet
+    - kubectl
+
+- name: Enable kubelet (kubeadm starts it during init and join)
+  ansible.builtin.systemd:
+    name: kubelet
+    enabled: true
+    state: stopped

@@ -1,0 +1,15 @@
+---
+# Initialisation configuration for the first control plane. Pinned token with
+# ttl 0s so re-runs are deterministic (Step 2 decision).
+kubeadm_init_configuration:
+  apiVersion: kubeadm.k8s.io/v1beta4
+  kind: InitConfiguration
+  localAPIEndpoint:
+    advertiseAddress: "{{ poc2_node.private_ip }}"
+    bindPort: 6443
+  nodeRegistration:
+    name: "{{ poc2_node.name }}"
+    criSocket: unix:///run/containerd/containerd.sock
+  bootstrapTokens:
+    - token: "{{ kubeadm_token }}"
+      ttl: "0s"

@@ -1,0 +1,6 @@
+---
+- name: Prepare every node (modules, sysctls, base packages)
+  hosts: poc2
+  gather_facts: true
+  roles:
+    - common

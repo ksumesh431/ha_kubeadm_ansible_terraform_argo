@@ -1,0 +1,6 @@
+---
+- name: Install Cilium as the CNI
+  hosts: control_plane[0]
+  gather_facts: false
+  roles:
+    - cilium

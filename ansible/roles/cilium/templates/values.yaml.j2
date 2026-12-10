@@ -1,0 +1,23 @@
+# Cilium 1.20.5 values for this cluster.
+#
+# kubeProxyReplacement is a string in this chart version, not a boolean.
+# ipam.mode MUST be kubernetes: the chart default is cluster-pool with
+# 10.0.0.0/8, which would ignore kubeadm's 10.244.0.0/16 pod CIDR.
+cluster:
+  name: {{ cluster_name }}
+
+kubeProxyReplacement: "true"
+k8sServiceHost: {{ nlb_dns_name }}
+k8sServicePort: "6443"
+
+ipam:
+  mode: "kubernetes"
+
+routingMode: "tunnel"
+tunnelProtocol: "vxlan"
+
+operator:
+  replicas: {{ cilium_operator_replicas }}
+
+hubble:
+  enabled: {{ cilium_hubble_enabled | lower }}

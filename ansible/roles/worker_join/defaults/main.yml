@@ -1,0 +1,13 @@
+---
+kubeadm_join_configuration:
+  apiVersion: kubeadm.k8s.io/v1beta4
+  kind: JoinConfiguration
+  nodeRegistration:
+    name: "{{ poc2_node.name }}"
+    criSocket: unix:///run/containerd/containerd.sock
+  discovery:
+    bootstrapToken:
+      apiServerEndpoint: "{{ control_plane_endpoint }}"
+      token: "{{ kubeadm_token }}"
+      caCertHashes:
+        - "{{ lookup('file', state_dir ~ '/ca-cert-hash') | trim }}"

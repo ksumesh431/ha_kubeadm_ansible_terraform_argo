@@ -1,0 +1,13 @@
+# Ansible collection pins for Step 2. Exact versions only (TERRAFORM.md section 2
+# applies the same no-floating-ref rule to automation dependencies).
+collections:
+  - name: amazon.aws
+    version: 12.2.0
+  - name: ansible.posix
+    version: 2.2.2
+  - name: community.general
+    version: 14.1.0
+  - name: community.crypto
+    version: 3.6.0
+  - name: kubernetes.core
+    version: 6.6.0

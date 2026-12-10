@@ -1,0 +1,11 @@
+---
+# Runs entirely on the controller. The etcd CA private key is created here and is
+# never distributed to any node.
+- name: Generate the etcd PKI on the controller
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  roles:
+    - etcd_pki

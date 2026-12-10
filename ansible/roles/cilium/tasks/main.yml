@@ -1,0 +1,66 @@
+---
+# Cilium 1.20.5 with kube-proxy replacement, installed from the first control
+# plane so no traffic has to leave the VPC (the NLB is internal-only).
+
+- name: Ensure the Cilium configuration directory exists
+  ansible.builtin.file:
+    path: /etc/poc2
+    state: directory
+    mode: "0755"
+
+- name: Download the pinned Helm release
+  ansible.builtin.get_url:
+    url: "https://get.helm.sh/helm-v{{ helm_version }}-linux-amd64.tar.gz"
+    dest: "/tmp/helm-v{{ helm_version }}-linux-amd64.tar.gz"
+    checksum: "sha256:{{ helm_sha256 }}"
+    mode: "0644"
+
+- name: Extract the Helm release
+  ansible.builtin.unarchive:
+    src: "/tmp/helm-v{{ helm_version }}-linux-amd64.tar.gz"
+    dest: /tmp
+    remote_src: true
+    creates: "/tmp/linux-amd64/helm"
+
+- name: Install the Helm binary
+  ansible.builtin.copy:
+    src: /tmp/linux-amd64/helm
+    dest: "{{ helm_install_path }}"
+    remote_src: true
+    mode: "0755"
+
+- name: Add the Cilium chart repository
+  ansible.builtin.command:
+    cmd: "helm repo add {{ cilium_repo_name }} {{ cilium_repo_url }} --force-update"
+  changed_when: false
+
+- name: Render the Cilium values
+  ansible.builtin.template:
+    src: values.yaml.j2
+    dest: /etc/poc2/cilium-values.yaml
+    mode: "0600"
+
+- name: Install or upgrade Cilium
+  ansible.builtin.command:
+    cmd: >-
+      helm upgrade --install {{ cilium_release_name }} {{ cilium_repo_name }}/cilium
+      --version {{ cilium_version }}
+      --namespace {{ cilium_namespace }} --create-namespace
+      --values /etc/poc2/cilium-values.yaml
+      --kubeconfig /etc/kubernetes/admin.conf
+      --wait=watcher --timeout 10m --rollback-on-failure
+  register: cilium_install
+  changed_when: true
+
+- name: Report the Cilium release status
+  ansible.builtin.command:
+    cmd: >-
+      helm status {{ cilium_release_name }} --namespace {{ cilium_namespace }}
+      --kubeconfig /etc/kubernetes/admin.conf
+  register: cilium_status
+  changed_when: false
+  failed_when: false
+
+- name: Show the Cilium release summary
+  ansible.builtin.debug:
+    var: cilium_status.stdout_lines

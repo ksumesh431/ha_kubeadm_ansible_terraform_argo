@@ -1,0 +1,346 @@
+# Developer Guide — poc_2_self_managed
+
+Self-managed Kubernetes lab on AWS: external etcd, three kubeadm control planes
+behind an internal NLB, Cilium CNI, Argo CD, etcd quorum tests, and GPU nodes.
+
+This guide is the operational companion to:
+
+| Document | Purpose |
+|---|---|
+| `K8S_IAC_RUNBOOK.md` | The five numbered steps, their gates, and the stop rules |
+| `TERRAFORM.md` | Terraform guardrails (state, pins, secrets, tagging) |
+| `DEVELOPER_GUIDE.md` | This file: how to actually run, verify and change the stack |
+
+**Status (verified 2026-12-10):** Step 1 and Step 2 are complete and both gates
+pass on a live build. The cluster runs Kubernetes 1.36.8 with external etcd
+3.7.4, Cilium 1.20.5 and kube-proxy replacement. Steps 3-5 are not started.
+
+---
+
+## 1. Architecture at a glance
+
+| Role | Count | Instance | Private IPs | Notes |
+|---|---|---|---|---|
+| etcd | 3 | `t3.small` | `10.30.0.10`, `10.30.4.10`, `10.30.8.10` | systemd service, no kubelet/containerd |
+| control plane | 3 | `t3.medium` | `10.30.1.10`, `10.30.5.10`, `10.30.9.10` | kubeadm, NLB targets on 6443 |
+| worker | 2 | `t3.medium` | `10.30.2.10`, `10.30.6.10` | Cilium, Argo CD, lab workloads |
+
+- VPC `10.30.0.0/16`, 9 private /24s (one per role per AZ) + 3 public /24s.
+- Single NAT gateway; VPC flow logs off; SSM interface endpoints off (NAT suffices).
+- Internal NLB, TCP passthrough on 6443, cross-zone enabled.
+- **No SSH listener, no key pair.** All access is SSM Session Manager.
+- Pod CIDR `10.244.0.0/16`, service CIDR `10.96.0.0/12`.
+
+### Pinned versions
+
+| Component | Version | Why |
+|---|---|---|
+| Terraform | >= 1.11 (1.17.3 in use) | S3 native state locking |
+| AWS provider | `~> 6.0` (6.75.0 locked) | |
+| Kubernetes | **1.36.8** | Cilium 1.20.5 e2e-tests 1.33–1.36; 1.37 is outside that matrix |
+| containerd | 2.2.2 (Ubuntu 26.04) | `SystemdCgroup=true`, sandbox `pause:3.10.2` |
+| etcd | **3.7.4** | kubeadm 1.36 bundles 3.7.0; same minor |
+| Cilium | **1.20.5** | kube-proxy replacement, VXLAN |
+| Helm | **4.3.3** | `--atomic` renamed to `--rollback-on-failure` |
+| ansible-core | 2.22.1 | requires Python >= 3.13 |
+| Collections | amazon.aws 12.2.0, ansible.posix 2.2.2, community.general 14.1.0, community.crypto 3.6.0, kubernetes.core 6.6.0 | |
+| session-manager-plugin | 1.2.896.0 | RPM, required by the SSM connection plugin |
+
+---
+
+## 2. Prerequisites
+
+On the controller (this machine, Azure Linux 4.0 under WSL):
+
+- `terraform` (>= 1.11), `tflint`, `aws` CLI v2, `uv`, `python3` >= 3.13
+- AWS credentials with permission to manage the stack (`cli-user` has
+  `AdministratorAccess`)
+- **session-manager-plugin** — required by `amazon.aws.aws_ssm`. Install once:
+
+```bash
+sudo scripts/install-session-manager-plugin.sh
+```
+
+Azure Linux has no `cpio`/`bsdtar`, so a userland RPM extraction is not
+practical; the script installs the pinned RPM system-wide and verifies its
+sha256.
+
+---
+
+## 3. Repository layout
+
+```
+poc_2_self_managed/
+  versions.tf variables.tf locals.tf network.tf security_groups.tf nlb.tf
+  iam.tf compute.tf outputs.tf ansible_transfer.tf
+  poc_2.auto.tfvars            # single source of truth for Terraform
+  tests/step1.tftest.hcl
+  scripts/
+    validate-step1.sh          # read-only Step 1 gate
+    install-session-manager-plugin.sh
+    bootstrap-ansible.sh       # uv venv + pinned collections
+    render-terraform-vars.sh   # terraform output -> ansible vars
+    run-playbook.sh            # activate venv, set collection path, run
+  ansible/
+    ansible.cfg
+    site.yml                   # imports every phase in order
+    prepare.yml kube-packages.yml etcd-pki.yml etcd.yml
+    control-plane.yml workers.yml cilium.yml validate.yml
+    group_vars/all/00-static.yml   # pins, CIDRs, lifetimes, paths
+    group_vars/poc2.yml            # SSM connection + become
+    inventory/poc2.aws_ec2.yml     # dynamic inventory from tags
+    roles/…                        # common, kube_packages, etcd_pki, etcd,
+                                   # control_plane_init/join, worker_join, cilium
+```
+
+Generated, gitignored, never committed:
+
+| Path | Contents |
+|---|---|
+| `.pki/` | etcd CA and certificates (CA key lives only here) |
+| `.state/` | kubeadm bootstrap token, `ca-cert-hash`, `cp-pki/` (reusable control-plane PKI copied from the first control plane) |
+| `.venv/`, `.ansible/` | controller tooling |
+| `ansible/group_vars/all/10-terraform.yml` | NLB DNS, instance ids, etcd members |
+
+---
+
+## 4. Full run sequence
+
+Run everything from the repository root with the local tooling on `PATH`.
+
+```bash
+cd ~/scripts_wsl/k8s_gpu_workloads_project/poc_2_self_managed
+export PATH="$HOME/.local/bin:$PATH"
+
+# 1. Infrastructure (VPC, SGs, NLB, 8 nodes, Ansible transfer bucket)
+terraform apply
+
+# 2. Controller tooling (plugin needs sudo; bootstrap is idempotent)
+sudo scripts/install-session-manager-plugin.sh
+scripts/bootstrap-ansible.sh
+
+# 3. Render AWS-derived Ansible variables (must run AFTER apply)
+scripts/render-terraform-vars.sh
+
+# 4. Re-confirm Step 1 on the fresh build
+scripts/validate-step1.sh
+
+# 5. Build the cluster and run the Step 2 gate
+scripts/run-playbook.sh site.yml
+```
+
+`site.yml` order: `prepare` → `kube-packages` → `etcd-pki` → `etcd` →
+`control-plane` → `workers` → `cilium` → `validate`.
+
+Every task is an SSM session plus an S3 round trip, so a full run takes tens of
+minutes. Run individual phases with `scripts/run-playbook.sh etcd.yml` while
+debugging.
+
+### Recovering from a failed run
+
+Every phase is idempotent, so after fixing the cause you can either re-run
+`site.yml` from the start, or resume at the phase that failed and continue in
+order:
+
+```bash
+scripts/run-playbook.sh kube-packages.yml
+scripts/run-playbook.sh etcd-pki.yml
+scripts/run-playbook.sh etcd.yml
+scripts/run-playbook.sh control-plane.yml
+scripts/run-playbook.sh workers.yml
+scripts/run-playbook.sh cilium.yml
+scripts/run-playbook.sh validate.yml
+```
+
+`prepare.yml` only needs re-running if it failed. Re-running it is harmless, just
+slow.
+
+### What each phase does
+
+| Playbook | Hosts | Effect |
+|---|---|---|
+| `prepare.yml` | all 8 | base packages, `overlay`/`br_netfilter`, bridge and forwarding sysctls, swap assertion |
+| `kube-packages.yml` | 5 cluster nodes | containerd 2.2.2 (`SystemdCgroup`, `pause:3.10.2`, asserted), kubeadm/kubelet/kubectl 1.36.8 (version-asserted, held) |
+| `etcd-pki.yml` | controller | CA (RSA-4096, 10y) + per-member server/peer + client certs (5y) into `.pki/` |
+| `etcd.yml` | 3 etcd nodes | systemd etcd 3.7.4, mTLS, `initial-cluster`, then waits for quorum health |
+| `control-plane.yml` | `control_plane[0]`, then rest | `kubeadm init --skip-phases=addon/kube-proxy`, fetch reusable PKI to `.state/cp-pki/`, then two joins with that PKI pre-placed |
+| `workers.yml` | 2 workers | `kubeadm join` with the pinned token and CA hash |
+| `cilium.yml` | `control_plane[0]` | Helm 4.3.3, Cilium 1.20.5, `kubeProxyReplacement=true`, `ipam.mode=kubernetes` |
+| `validate.yml` | `control_plane[0]` + controller | the Step 2 gate (below) |
+
+---
+
+## 5. Validation gates
+
+### Step 1
+
+```bash
+scripts/validate-step1.sh
+```
+
+Asserts: 8 instances running in their planned private subnet with no public IP;
+no `0.0.0.0/0` ingress and no SSH rule; expected 8472/4240/10250/6443/2380 rules;
+8/8 nodes `Online` in SSM (waits for registration); NAT egress from one node per
+role; cloud-init marker on all 8; NLB internal, cross-zone, one listener on 6443,
+3 registered targets.
+
+The targets are `unhealthy` until Step 2 brings up kube-apiserver. The script
+reports that as `INFO`, not a failure.
+
+### Step 2
+
+`validate.yml` asserts:
+
+1. etcd member list is exactly `etcd-1/2/3`, one elected leader, all endpoints
+   healthy.
+2. 5/5 nodes `Ready` through the NLB kubeconfig.
+3. Every `kube-system` pod `Running` (cilium, cilium-operator, coredns).
+4. `cilium status --brief` reports OK.
+5. A worker-1 pod pings a worker-2 pod with 0% packet loss.
+6. All three NLB targets are `healthy` (closes Step 1's deferred item).
+
+---
+
+## 6. Accessing the cluster
+
+**Shell on a node:**
+
+```bash
+aws ssm start-session --target <instance-id> --region ap-southeast-2
+```
+
+**kubectl on the nodes.** Only the control planes carry an admin credential:
+`/root/.kube/config` is installed on all three, and `/etc/kubernetes/admin.conf`
+is the source file. Workers have **no** admin kubeconfig by design — their only
+kubeconfig is `/etc/kubernetes/kubelet.conf`, which authenticates as
+`system:node:<name>` and cannot list cluster resources.
+
+Running `kubectl` as root without a config falls back to the legacy endpoint
+`http://localhost:8080` and fails with `connection refused`. That is expected.
+Use one of:
+
+```bash
+kubectl --kubeconfig /etc/kubernetes/admin.conf get all -A     # on a control plane
+kubectl get all -A                                            # on a control plane, as root
+```
+
+**kubectl from this laptop** (the NLB is internal-only). Forward 6443 from a
+control-plane node, then use a kubeconfig whose server is `https://127.0.0.1:6443`
+(`127.0.0.1` is in the apiserver certSANs):
+
+```bash
+aws ssm start-session --target <cp-instance-id> --region ap-southeast-2 \
+  --document-name AWS-StartPortForwardingSessionToRemoteHost \
+  --parameters '{"host":["127.0.0.1"],"portNumber":["6443"],"localPortNumber":["6443"]}'
+```
+
+Automation never uses this path: Ansible runs `kubectl` and `helm` on
+`control_plane[0]` over SSM.
+
+---
+
+## 7. Secrets and state
+
+| Material | Location | Never leaves |
+|---|---|---|
+| etcd CA private key | `.pki/etcd/ca.key` (0600) | the controller |
+| etcd member/client certs | `.pki/etcd/**` | distributed per role |
+| kubeadm bootstrap token | `.state/` (0600) | controller + API server |
+| cluster CA (crt+key), front-proxy CA, SA key | `.state/cp-pki/` (fetched from the first control plane) | controller + control planes |
+| CA discovery hash | `.state/ca-cert-hash` | controller + joining nodes |
+| Terraform state | `s3://tf-statefile-bucket-29111999-new/poc_2/terraform.tfstate` | AWS |
+| Ansible transfer objects | `poc2-ansible-transfer-…` | deleted after each run, 1-day expiry |
+
+The **etcd** CA private key never leaves the controller. Control planes receive
+only `etcd/ca.crt` and `apiserver-etcd-client.{crt,key}`; kubeadm in external-etcd
+mode never touches etcd certificates. The **cluster** CA private key is copied to
+the control planes, which is exactly what `kubeadm --upload-certs` does.
+
+---
+
+## 8. Changing things
+
+| Change | Steps |
+|---|---|
+| Recreate infrastructure (`terraform destroy` + `apply`) | NLB DNS and instance ids change → **re-run `scripts/render-terraform-vars.sh`**, then `validate-step1.sh` |
+| Change etcd member IPs | edit `nodes` in `poc_2.auto.tfvars`, apply, **delete `.pki/`**, re-run `etcd-pki.yml` |
+| Change Cilium version/values | edit `ansible/group_vars/all/00-static.yml` or `roles/cilium/templates/values.yaml.j2`, re-run `cilium.yml` |
+| Change Kubernetes version | **not automated yet** — requires a node upgrade procedure; do not just bump the pin |
+| Add an etcd member (Step 4) | add to `nodes`, apply, render vars, `etcd-pki.yml` (new member certs), `etcd.yml`, then `etcdctl member add` with the admin client |
+
+Certificate lifetimes are set in `00-static.yml`: CA `+3650d`, leaves `+1825d`.
+`kubeadm certs check-expiration` does **not** cover these; rotation is manual.
+
+---
+
+## 9. Known gotchas
+
+- **NLB DNS is not stable across recreates.** Never hardcode it; that is why the
+  Ansible vars are rendered from `terraform output`.
+- **Helm 4 renamed flags**: `--atomic` → `--rollback-on-failure`,
+  `--force` → `--force-replace`. `--wait` takes a strategy (`--wait=watcher`).
+- **Cilium 1.20.5 defaults to `ipam.mode: cluster-pool` with `10.0.0.0/8`.**
+  The values file pins `ipam.mode: "kubernetes"` so kubeadm's pod CIDR is used.
+  `kubeProxyReplacement` is a **string** in this chart version.
+- **containerd 2.2** uses `pinned_images.sandbox`, which overrides
+  `sandbox_image`; the role patches both and asserts the result.
+- **kubeadm cannot pin a certificate key when using `--config`.** It rejects
+  mixing `--certificate-key` with `--config` on both `init` and
+  `init phase upload-certs`, and the phase also skips entirely without
+  `--upload-certs`. Rather than depend on the generated key or the two-hour TTL of
+  the `kubeadm-certs` Secret, the role fetches the reusable control-plane PKI
+  (`ca`, `front-proxy-ca`, `sa`) into `.state/cp-pki/` and places it on joining
+  control planes. Joins therefore carry no `certificateKey`, and kubeadm skips
+  the download (verified in `controlplaneprepare.go`: empty key means skip).
+- **Never bootstrap etcd with `serial: 1`.** The unit is `Type=notify`, so a
+  single member of a three-member cluster never signals readiness, and the SSM
+  task times out. All members must start together.
+- **Never run two playbook invocations at the same time.** Concurrent Helm
+  operations fail with `another operation (install/upgrade/rollback) is in
+  progress`; the second run also races the first over the same nodes.
+- **`etcdctl` is only on the etcd nodes**, by design. The gate runs the etcd
+  checks on `etcd[0]` and the cluster checks on `control_plane[0]`.
+- **kubectl through the NLB can time out briefly while targets converge.** The
+  gate retries the node and pod reads; a single `i/o timeout` is not a fault.
+- **Inventory hostnames are not Terraform node keys.** The inventory names hosts
+  from the `Name` tag (`poc2-cp-1`), while Terraform keys nodes as `cp-1`. Node
+  metadata is therefore resolved by instance id through the generated
+  `nodes_by_instance` map and the `poc2_node` variable — never by hostname.
+- **`amazon.aws` emits a `tags` hostvar deprecation warning.** Group conditions
+  use `ec2_tags`; the warning itself comes from the plugin, not from our config.
+- **Ubuntu 26.04's `containerd` package does not create `/etc/containerd`**
+  until first use. The role creates the directory explicitly before writing
+  `config.toml`; without it the patch task fails with
+  `Destination directory /etc/containerd does not exist`.
+- **No `openssl` on this controller.** Certificate work uses `community.crypto`;
+  the `openssl` calls in `control_plane_init` run on the node, where `common`
+  installs it.
+- **`group_vars` must be adjacent to the playbooks** — that is why playbooks
+  live at `ansible/` root, not in a `playbooks/` subdirectory.
+- **SSM is slow.** Prefer few, coarse tasks; `forks` is set to 8.
+- **vCPU quota is exactly consumed** (8 × 2 vCPU = 16). Any other instance in
+  `ap-southeast-2` makes `apply` fail. Step 4 needs 20 vCPU and a quota increase.
+
+---
+
+## 10. Keeping this guide current
+
+This file is part of the deliverable, not an afterthought.
+
+- Update it in the same change that alters a pin, a command, a path, a gate
+  check, or the run order.
+- When a step's gate passes, update the status line in section 1 and record the
+  verified versions.
+- When a new gotcha costs time, add it to section 9 immediately.
+- `AGENTS.md` points here, so future agent runs are expected to maintain it.
+
+---
+
+## 11. Next steps
+
+- **Step 2**: done. Gate evidence: 3-member etcd with one leader, 5/5 nodes Ready
+  through the NLB, all kube-system pods Running, `cilium status` OK, cross-node
+  ping with 0% loss, 3/3 healthy NLB targets.
+- **Step 3**: Argo CD via IaC, GitHub Helm chart source, `Application`/`AppProject`.
+- **Step 4**: etcd 3→5→fault→3. Requires a vCPU quota increase first.
+- **Step 5**: GPU worker plus the `cloud-native-ai-lab` adaptations.

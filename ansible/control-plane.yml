@@ -1,0 +1,12 @@
+---
+- name: Bootstrap the first control plane with external etcd
+  hosts: control_plane[0]
+  gather_facts: true
+  roles:
+    - control_plane_init
+
+- name: Join the remaining control planes
+  hosts: control_plane[1:]
+  gather_facts: true
+  roles:
+    - control_plane_join

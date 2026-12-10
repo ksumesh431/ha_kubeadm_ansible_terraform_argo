@@ -1,0 +1,9 @@
+---
+- import_playbook: prepare.yml
+- import_playbook: kube-packages.yml
+- import_playbook: etcd-pki.yml
+- import_playbook: etcd.yml
+- import_playbook: control-plane.yml
+- import_playbook: workers.yml
+- import_playbook: cilium.yml
+- import_playbook: validate.yml

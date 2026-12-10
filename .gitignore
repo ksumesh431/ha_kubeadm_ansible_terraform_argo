@@ -1,0 +1,32 @@
+# Terraform working directories
+.terraform/
+.terraform.tfstate.lock.info
+
+# Local state must never be committed; these stacks use the S3 backend
+*.tfstate
+*.tfstate.*
+
+# Crash logs
+crash.log
+crash.*.log
+
+# Saved plans
+plan.tfplan
+plan2.tfplan
+*.tfplan
+
+# Local variable overrides (the *.auto.tfvars files are intentional and tracked)
+*.tfvars
+*.tfvars.json
+!*.tfvars.example
+!*.auto.tfvars
+
+# Ansible controller state (Step 2+): venv, collections, generated PKI, secrets
+.venv/
+.ansible/
+.pki/
+.state/
+# Generated from `terraform output`; NLB DNS and instance ids change on recreate
+ansible/group_vars/all/10-terraform.yml
+
+# NOTE: .terraform.lock.hcl is deliberately NOT ignored (TERRAFORM.md section 2).

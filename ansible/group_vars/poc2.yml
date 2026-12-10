@@ -1,0 +1,19 @@
+# Connection settings for every Step 1 node. Access is SSM only: there is no
+# SSH listener and no key pair, so the transport is the amazon.aws.aws_ssm
+# connection plugin, which needs the S3 transfer bucket for module delivery.
+ansible_connection: amazon.aws.aws_ssm
+ansible_python_interpreter: /usr/bin/python3
+ansible_aws_ssm_region: "{{ aws_region }}"
+ansible_aws_ssm_bucket_name: "{{ ansible_transfer_bucket }}"
+ansible_aws_ssm_s3_addressing_style: path
+
+# SSM executes as the ssm-user account, which has passwordless sudo.
+ansible_become: true
+ansible_become_method: sudo
+ansible_become_user: root
+ansible_become_flags: "-H -n"
+
+# Node metadata for this host, resolved by EC2 instance id. The inventory names
+# hosts from the Name tag (poc2-cp-1), while Terraform keys nodes as cp-1, so a
+# name-based lookup would not resolve.
+poc2_node: "{{ nodes_by_instance[ansible_host] }}"
