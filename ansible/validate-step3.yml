@@ -1,0 +1,161 @@
+---
+# Step 3 validation gate, run on the first control plane over SSM.
+# Argo CD polls Git every three minutes, so the Application checks retry with a
+# bounded timeout instead of failing on the first look.
+- name: Validate Argo CD and the GitOps loop
+  hosts: control_plane[0]
+  gather_facts: false
+  tasks:
+    - name: Read Argo CD deployment availability
+      ansible.builtin.shell:
+        cmd: |
+          set -o pipefail
+          kubectl --kubeconfig /etc/kubernetes/admin.conf -n {{ argocd_namespace }} get deploy -o json | python3 -c '
+          import json, sys
+          items = json.load(sys.stdin)["items"]
+          bad = [d["metadata"]["name"] for d in items
+                 if d.get("status", {}).get("availableReplicas", 0) < d.get("spec", {}).get("replicas", 0)]
+          print("deployments=%d unavailable=%s" % (len(items), " ".join(bad) or "-"))
+          sys.exit(0 if items and not bad else 1)'
+        executable: /bin/bash
+      register: argocd_deploys
+      changed_when: false
+      retries: 30
+      delay: 10
+      until: argocd_deploys.rc == 0
+
+    - name: Assert every Argo CD deployment is available
+      ansible.builtin.assert:
+        that:
+          - argocd_deploys.rc == 0
+        fail_msg: "Argo CD deployments are not all available:\n{{ argocd_deploys.stdout }}"
+        success_msg: "{{ argocd_deploys.stdout | trim }}"
+
+    - name: Read Argo CD pod state
+      ansible.builtin.shell:
+        cmd: |
+          set -o pipefail
+          kubectl --kubeconfig /etc/kubernetes/admin.conf -n {{ argocd_namespace }} get pods -o json | python3 -c '
+          import json, sys
+          items = json.load(sys.stdin)["items"]
+          bad = [p["metadata"]["name"] for p in items if p.get("status", {}).get("phase") != "Running"]
+          print("pods=%d not_running=%s" % (len(items), " ".join(bad) or "-"))
+          sys.exit(0 if items and not bad else 1)'
+        executable: /bin/bash
+      register: argocd_pods
+      changed_when: false
+      retries: 30
+      delay: 10
+      until: argocd_pods.rc == 0
+
+    - name: Assert every Argo CD pod is Running
+      ansible.builtin.assert:
+        that:
+          - argocd_pods.rc == 0
+        fail_msg: "Argo CD pods are not all Running:\n{{ argocd_pods.stdout }}"
+        success_msg: "{{ argocd_pods.stdout | trim }}"
+
+    - name: Read the Application sync and health state
+      ansible.builtin.shell:
+        cmd: |
+          set -o pipefail
+          kubectl --kubeconfig /etc/kubernetes/admin.conf -n {{ argocd_namespace }} \
+            get application {{ argocd_application }} -o json | python3 -c '
+          import json, sys
+          app = json.load(sys.stdin)
+          status = app.get("status", {})
+          sync = status.get("sync", {}).get("status", "")
+          health = status.get("health", {}).get("status", "")
+          errors = [c for c in status.get("conditions", []) if c.get("type") == "ComparisonError"]
+          print("sync=%s health=%s comparison_errors=%d" % (sync, health, len(errors)))
+          for e in errors:
+              print("  " + e.get("message", "").strip())
+          sys.exit(0 if sync == "Synced" and health == "Healthy" and not errors else 1)'
+        executable: /bin/bash
+      register: argocd_app
+      changed_when: false
+      retries: 60
+      delay: 15
+      until: argocd_app.rc == 0
+
+    - name: Assert the Application is Synced and Healthy from Git
+      ansible.builtin.assert:
+        that:
+          - argocd_app.rc == 0
+        fail_msg: >-
+          Application {{ argocd_application }} is not Synced/Healthy:
+          {{ argocd_app.stdout }}
+        success_msg: "{{ argocd_app.stdout | trim }}"
+
+    - name: Read the demo workload state
+      ansible.builtin.shell:
+        cmd: |
+          set -o pipefail
+          kubectl --kubeconfig /etc/kubernetes/admin.conf -n {{ argocd_demo_namespace }} get pods -o json | python3 -c '
+          import json, sys
+          items = json.load(sys.stdin)["items"]
+          running = [p for p in items if p.get("status", {}).get("phase") == "Running"]
+          on_workers = [p for p in running if p.get("spec", {}).get("nodeName", "").startswith("worker-")]
+          print("pods=%d running=%d on_workers=%d" % (len(items), len(running), len(on_workers)))
+          sys.exit(0 if items and len(running) == len(items) and len(on_workers) == len(items) else 1)'
+        executable: /bin/bash
+      register: demo_pods
+      changed_when: false
+      retries: 40
+      delay: 10
+      until: demo_pods.rc == 0
+
+    - name: Assert the demo workloads run on the worker nodes
+      ansible.builtin.assert:
+        that:
+          - demo_pods.rc == 0
+        fail_msg: "Demo pods are not all Running on workers:\n{{ demo_pods.stdout }}"
+        success_msg: "{{ demo_pods.stdout | trim }}"
+
+    - name: Read the demo Service endpoints
+      ansible.builtin.command:
+        cmd: >-
+          kubectl --kubeconfig /etc/kubernetes/admin.conf -n {{ argocd_demo_namespace }}
+          get endpoints {{ argocd_application }}
+          -o jsonpath={.subsets[*].addresses[*].ip}
+      register: demo_endpoints
+      changed_when: false
+      retries: 20
+      delay: 5
+      until: demo_endpoints.stdout | trim | length > 0
+
+    - name: Assert the demo Service has endpoints
+      ansible.builtin.assert:
+        that:
+          - demo_endpoints.stdout | trim | length > 0
+        fail_msg: "Service {{ argocd_application }} has no endpoints"
+        success_msg: "Service endpoints: {{ demo_endpoints.stdout | trim }}"
+
+    - name: Read the repo-server log tail
+      ansible.builtin.command:
+        cmd: >-
+          kubectl --kubeconfig /etc/kubernetes/admin.conf -n {{ argocd_namespace }}
+          logs deploy/argocd-repo-server --tail=300
+      register: repo_logs
+      changed_when: false
+      failed_when: false
+
+    - name: Assert the repository clone shows no auth or TLS errors
+      ansible.builtin.assert:
+        that:
+          - "'certificate signed by unknown authority' not in repo_logs.stdout"
+          - "'Authentication failed' not in repo_logs.stdout"
+          - "'Permission denied (publickey)' not in repo_logs.stdout"
+          - "'repository not found' not in repo_logs.stdout"
+        fail_msg: >-
+          repo-server reports a Git authentication/TLS problem. Inspect with
+          `kubectl -n {{ argocd_namespace }} logs deploy/argocd-repo-server`.
+        success_msg: "repo-server cloned {{ argocd_repo_url }} without auth or TLS errors"
+
+    - name: Report the GitOps summary
+      ansible.builtin.debug:
+        msg:
+          - "Argo CD: {{ argocd_deploys.stdout | trim }}"
+          - "Application {{ argocd_application }}: {{ argocd_app.stdout | trim }}"
+          - "Demo workloads: {{ demo_pods.stdout | trim }}"
+          - "UI access: kubectl -n {{ argocd_namespace }} port-forward svc/argocd-server 8443:443"

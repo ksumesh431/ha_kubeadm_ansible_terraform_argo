@@ -1,0 +1,33 @@
+# Defaults for the poc_2 demo application.
+#
+# This chart exists so Argo CD has something real to reconcile from GitHub. It is
+# namespaced-only: a Deployment, a Service and a ConfigMap holding index.html.
+
+replicaCount: 2
+
+image:
+  repository: nginxinc/nginx-unprivileged
+  tag: "1.29.8-alpine"
+  pullPolicy: IfNotPresent
+
+# The unprivileged nginx image runs as UID 101 and listens on 8080.
+containerPort: 8080
+
+service:
+  type: ClusterIP
+  port: 80
+
+message: "poc_2 demo application, reconciled by Argo CD"
+
+resources:
+  requests:
+    cpu: 10m
+    memory: 16Mi
+  limits:
+    cpu: 100m
+    memory: 64Mi
+
+podAnnotations: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}

@@ -1,0 +1,19 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: {{ argocd_project }}
+  namespace: {{ argocd_namespace }}
+  labels:
+    app.kubernetes.io/part-of: poc2
+spec:
+  description: poc_2 GitOps project, sources restricted to one repository
+  sourceRepos:
+    - {{ argocd_repo_url }}
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: {{ argocd_demo_namespace }}
+  # The demo chart is namespaced-only, so no cluster-scoped resources are allowed.
+  clusterResourceWhitelist: []
+  namespaceResourceWhitelist:
+    - group: "*"
+      kind: "*"

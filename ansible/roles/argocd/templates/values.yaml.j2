@@ -1,0 +1,35 @@
+# Argo CD values for the poc_2 lab.
+#
+# dex (SSO) and notifications are off. The ApplicationSet controller has no
+# `enabled` toggle in chart 10.20.9 and is always deployed; that is accepted.
+# Requests only: a sync runs `helm template` in repo-server and should not be
+# CPU-throttled, and a memory limit there would turn a spike into an OOMKill.
+dex:
+  enabled: false
+
+notifications:
+  enabled: false
+
+server:
+  replicas: 1
+
+controller:
+  replicas: 1
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+
+repoServer:
+  replicas: 1
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+
+redis:
+  enabled: true
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi

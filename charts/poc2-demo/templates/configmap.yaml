@@ -1,0 +1,20 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "poc2-demo.fullname" . }}
+  labels:
+    {{- include "poc2-demo.labels" . | nindent 4 }}
+data:
+  index.html: |
+    <!doctype html>
+    <html lang="en">
+      <head>
+        <meta charset="utf-8">
+        <title>poc_2 demo</title>
+      </head>
+      <body>
+        <h1>{{ .Values.message }}</h1>
+        <p>Release {{ .Release.Name }}, chart {{ .Chart.Name }}-{{ .Chart.Version }}</p>
+        <p>Edit this message in charts/poc2-demo/values.yaml, push, and Argo CD reconciles it.</p>
+      </body>
+    </html>

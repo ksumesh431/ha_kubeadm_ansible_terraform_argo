@@ -7,3 +7,5 @@
 - import_playbook: workers.yml
 - import_playbook: cilium.yml
 - import_playbook: validate.yml
+- import_playbook: argocd.yml
+- import_playbook: validate-step3.yml

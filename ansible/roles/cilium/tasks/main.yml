@@ -1,32 +1,12 @@
 ---
 # Cilium 1.20.5 with kube-proxy replacement, installed from the first control
 # plane so no traffic has to leave the VPC (the NLB is internal-only).
+# Helm itself is installed by the `helm` role this role depends on.
 
 - name: Ensure the Cilium configuration directory exists
   ansible.builtin.file:
     path: /etc/poc2
     state: directory
-    mode: "0755"
-
-- name: Download the pinned Helm release
-  ansible.builtin.get_url:
-    url: "https://get.helm.sh/helm-v{{ helm_version }}-linux-amd64.tar.gz"
-    dest: "/tmp/helm-v{{ helm_version }}-linux-amd64.tar.gz"
-    checksum: "sha256:{{ helm_sha256 }}"
-    mode: "0644"
-
-- name: Extract the Helm release
-  ansible.builtin.unarchive:
-    src: "/tmp/helm-v{{ helm_version }}-linux-amd64.tar.gz"
-    dest: /tmp
-    remote_src: true
-    creates: "/tmp/linux-amd64/helm"
-
-- name: Install the Helm binary
-  ansible.builtin.copy:
-    src: /tmp/linux-amd64/helm
-    dest: "{{ helm_install_path }}"
-    remote_src: true
     mode: "0755"
 
 - name: Add the Cilium chart repository

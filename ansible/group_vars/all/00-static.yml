@@ -95,6 +95,21 @@ etcd_client_certs:
 kubeadm_doc_separator: "---\n"
 
 # ------------------------------------------------------------------------------
+# Argo CD / GitOps
+# ------------------------------------------------------------------------------
+argocd_chart_version: "10.20.9"   # chart version; ships Argo CD v3.6.4
+argocd_namespace: argocd
+argocd_project: poc2
+argocd_application: poc2-demo
+argocd_demo_namespace: poc2-demo
+
+# Public repository that contains this project at its root. Leave it empty and
+# the argocd role fails with an explicit message rather than syncing nothing.
+argocd_repo_url: "https://github.com/ksumesh431/ha_kubeadm_ansible_terraform_argo"
+argocd_repo_branch: main
+argocd_chart_path: charts/poc2-demo
+
+# ------------------------------------------------------------------------------
 # Validation
 # ------------------------------------------------------------------------------
 connectivity_test_image: "busybox:1.36.1"

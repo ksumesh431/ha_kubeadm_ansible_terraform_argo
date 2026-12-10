@@ -1,0 +1,23 @@
+---
+# Pinned Helm, shared by any role that installs a chart. Extracted from the
+# Cilium role so Argo CD does not duplicate the download.
+- name: Download the pinned Helm release
+  ansible.builtin.get_url:
+    url: "https://get.helm.sh/helm-v{{ helm_version }}-linux-amd64.tar.gz"
+    dest: "/tmp/helm-v{{ helm_version }}-linux-amd64.tar.gz"
+    checksum: "sha256:{{ helm_sha256 }}"
+    mode: "0644"
+
+- name: Extract the Helm release
+  ansible.builtin.unarchive:
+    src: "/tmp/helm-v{{ helm_version }}-linux-amd64.tar.gz"
+    dest: /tmp
+    remote_src: true
+    creates: "/tmp/linux-amd64/helm"
+
+- name: Install the Helm binary
+  ansible.builtin.copy:
+    src: /tmp/linux-amd64/helm
+    dest: "{{ helm_install_path }}"
+    remote_src: true
+    mode: "0755"

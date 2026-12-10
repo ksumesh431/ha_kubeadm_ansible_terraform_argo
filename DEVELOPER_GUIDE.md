@@ -11,9 +11,11 @@ This guide is the operational companion to:
 | `TERRAFORM.md` | Terraform guardrails (state, pins, secrets, tagging) |
 | `DEVELOPER_GUIDE.md` | This file: how to actually run, verify and change the stack |
 
-**Status (verified 2026-12-10):** Step 1 and Step 2 are complete and both gates
-pass on a live build. The cluster runs Kubernetes 1.36.8 with external etcd
-3.7.4, Cilium 1.20.5 and kube-proxy replacement. Steps 3-5 are not started.
+**Status (verified 2026-12-10):** Steps 1-3 are implemented. Steps 1 and 2 are
+validated on a live build: Kubernetes 1.36.8, external etcd 3.7.4, Cilium 1.20.5
+with kube-proxy replacement. Step 3 (Argo CD + GitOps) is validated once the
+project is pushed to GitHub and `validate-step3.yml` passes. Steps 4-5 are not
+started.
 
 ---
 
@@ -75,6 +77,8 @@ poc_2_self_managed/
   iam.tf compute.tf outputs.tf ansible_transfer.tf
   poc_2.auto.tfvars            # single source of truth for Terraform
   tests/step1.tftest.hcl
+  charts/poc2-demo/            # Helm chart Argo CD syncs from GitHub
+  docs/argo-private-repo.md    # private-repo procedure, not used today
   scripts/
     validate-step1.sh          # read-only Step 1 gate
     install-session-manager-plugin.sh
@@ -86,11 +90,13 @@ poc_2_self_managed/
     site.yml                   # imports every phase in order
     prepare.yml kube-packages.yml etcd-pki.yml etcd.yml
     control-plane.yml workers.yml cilium.yml validate.yml
+    argocd.yml validate-step3.yml
     group_vars/all/00-static.yml   # pins, CIDRs, lifetimes, paths
     group_vars/poc2.yml            # SSM connection + become
     inventory/poc2.aws_ec2.yml     # dynamic inventory from tags
     roles/…                        # common, kube_packages, etcd_pki, etcd,
-                                   # control_plane_init/join, worker_join, cilium
+                                   # control_plane_init/join, worker_join,
+                                   # helm, cilium, argocd
 ```
 
 Generated, gitignored, never committed:
@@ -125,12 +131,16 @@ scripts/render-terraform-vars.sh
 # 4. Re-confirm Step 1 on the fresh build
 scripts/validate-step1.sh
 
-# 5. Build the cluster and run the Step 2 gate
+# 5. Push this project to GitHub (repo root) so charts/poc2-demo exists there
+#    Argo CD cannot sync until the chart is reachable.
+
+# 6. Build the cluster, install Argo CD and run both gates
 scripts/run-playbook.sh site.yml
 ```
 
 `site.yml` order: `prepare` → `kube-packages` → `etcd-pki` → `etcd` →
-`control-plane` → `workers` → `cilium` → `validate`.
+`control-plane` → `workers` → `cilium` → `validate` → `argocd` →
+`validate-step3`.
 
 Every task is an SSM session plus an S3 round trip, so a full run takes tens of
 minutes. Run individual phases with `scripts/run-playbook.sh etcd.yml` while
@@ -150,6 +160,8 @@ scripts/run-playbook.sh control-plane.yml
 scripts/run-playbook.sh workers.yml
 scripts/run-playbook.sh cilium.yml
 scripts/run-playbook.sh validate.yml
+scripts/run-playbook.sh argocd.yml
+scripts/run-playbook.sh validate-step3.yml
 ```
 
 `prepare.yml` only needs re-running if it failed. Re-running it is harmless, just
@@ -167,6 +179,8 @@ slow.
 | `workers.yml` | 2 workers | `kubeadm join` with the pinned token and CA hash |
 | `cilium.yml` | `control_plane[0]` | Helm 4.3.3, Cilium 1.20.5, `kubeProxyReplacement=true`, `ipam.mode=kubernetes` |
 | `validate.yml` | `control_plane[0]` + controller | the Step 2 gate (below) |
+| `argocd.yml` | `control_plane[0]` | Helm 4.3.3, Argo CD chart 10.20.9, AppProject + Application pointing at `charts/poc2-demo` |
+| `validate-step3.yml` | `control_plane[0]` | the Step 3 gate (below) |
 
 ---
 
@@ -198,6 +212,16 @@ reports that as `INFO`, not a failure.
 4. `cilium status --brief` reports OK.
 5. A worker-1 pod pings a worker-2 pod with 0% packet loss.
 6. All three NLB targets are `healthy` (closes Step 1's deferred item).
+
+### Step 3
+
+`validate-step3.yml` asserts:
+
+1. Every Argo CD Deployment is available and every Argo CD pod is `Running`.
+2. Application `poc2-demo` is `Synced` and `Healthy` with no `ComparisonError`
+   condition (retried, because Argo CD polls Git every three minutes).
+3. Both demo pods are `Running` on `worker-*` nodes and the Service has endpoints.
+4. `repo-server` logs contain no authentication or TLS failure.
 
 ---
 
@@ -251,6 +275,10 @@ Automation never uses this path: Ansible runs `kubectl` and `helm` on
 | Terraform state | `s3://tf-statefile-bucket-29111999-new/poc_2/terraform.tfstate` | AWS |
 | Ansible transfer objects | `poc2-ansible-transfer-…` | deleted after each run, 1-day expiry |
 
+The current Git repository is public, so Argo CD holds **no** credential. The
+procedure for a private repository (deploy key in SSM `SecureString`, Argo CD
+repository Secret, host keys, rotation) is in `docs/argo-private-repo.md`.
+
 The **etcd** CA private key never leaves the controller. Control planes receive
 only `etcd/ca.crt` and `apiserver-etcd-client.{crt,key}`; kubeadm in external-etcd
 mode never touches etcd certificates. The **cluster** CA private key is copied to
@@ -258,7 +286,65 @@ the control planes, which is exactly what `kubeadm --upload-certs` does.
 
 ---
 
-## 8. Changing things
+## 8. Argo CD and GitOps
+
+Argo CD runs in namespace `argocd` on the worker nodes, installed by
+`ansible/argocd.yml` from chart **10.20.9** (Argo CD v3.6.4). dex and
+notifications are disabled. The ApplicationSet controller has **no** `enabled`
+toggle in this chart and always runs, so it is part of the footprint whether or
+not it is used.
+
+| Object | Name | Notes |
+|---|---|---|
+| AppProject | `poc2` | sources restricted to one repository, namespaced destinations only |
+| Application | `poc2-demo` | `path: charts/poc2-demo`, branch `main`, automated prune + selfHeal |
+| Destination namespace | `poc2-demo` | created by the sync (`CreateNamespace=true`) |
+
+The Application syncs the chart that lives in this repository. To change the
+demo, edit `charts/poc2-demo/values.yaml`, commit and push; Argo CD reconciles
+within about three minutes and `kubectl -n poc2-demo get pods` shows the result.
+
+### Accessing the UI and API
+
+Argo CD keeps its TLS and is only reachable inside the cluster, so two
+port-forwards are needed (the laptop cannot reach the internal NLB):
+
+1. On the first control plane, in an SSM shell:
+
+```bash
+kubectl -n argocd port-forward svc/argocd-server 8443:443
+```
+
+2. On this laptop:
+
+```bash
+aws ssm start-session --target <cp-instance-id> --region ap-southeast-2 \
+  --document-name AWS-StartPortForwardingSessionToRemoteHost \
+  --parameters '{"host":["127.0.0.1"],"portNumber":["8443"],"localPortNumber":["8443"]}'
+```
+
+3. Open `https://localhost:8443` and accept the self-signed certificate warning.
+   For the CLI: `argocd login localhost:8443 --insecure`.
+
+Admin password (username `admin`):
+
+```bash
+kubectl -n argocd get secret argocd-initial-admin-secret \
+  -o jsonpath='{.data.password}' | base64 -d; echo
+```
+
+Delete that Secret once a new password is set.
+
+### Adding another application
+
+Add another `Application` (or template it in `roles/argocd/templates/`), point
+`path` at another chart in this repository, and extend the AppProject
+`destinations` if it targets a new namespace. Keep `sourceRepos` restricted to
+the single repository.
+
+---
+
+## 9. Changing things
 
 | Change | Steps |
 |---|---|
@@ -273,7 +359,7 @@ Certificate lifetimes are set in `00-static.yml`: CA `+3650d`, leaves `+1825d`.
 
 ---
 
-## 9. Known gotchas
+## 10. Known gotchas
 
 - **NLB DNS is not stable across recreates.** Never hardcode it; that is why the
   Ansible vars are rendered from `terraform output`.
@@ -302,6 +388,16 @@ Certificate lifetimes are set in `00-static.yml`: CA `+3650d`, leaves `+1825d`.
   checks on `etcd[0]` and the cluster checks on `control_plane[0]`.
 - **kubectl through the NLB can time out briefly while targets converge.** The
   gate retries the node and pod reads; a single `i/o timeout` is not a fault.
+- **Argo CD polls Git every three minutes**, so a pushed change is not instant and
+  the Step 3 gate retries instead of failing on the first look.
+- **The Application cannot sync until the chart is in GitHub.** Argo CD reports a
+  comparison error and retries; push this project (repo root) first.
+- **Argo CD UI access needs two port-forwards**: `kubectl port-forward` on a
+  control plane plus an SSM remote-host forward from the laptop. One alone is not
+  enough.
+- **The repository is public today**, so Argo CD holds no credential. For a
+  private repo, follow `docs/argo-private-repo.md` and keep the Application URL
+  and the repository Secret URL in the same form (`git@…` vs `https://…`).
 - **Inventory hostnames are not Terraform node keys.** The inventory names hosts
   from the `Name` tag (`poc2-cp-1`), while Terraform keys nodes as `cp-1`. Node
   metadata is therefore resolved by instance id through the generated
@@ -323,7 +419,7 @@ Certificate lifetimes are set in `00-static.yml`: CA `+3650d`, leaves `+1825d`.
 
 ---
 
-## 10. Keeping this guide current
+## 11. Keeping this guide current
 
 This file is part of the deliverable, not an afterthought.
 
@@ -336,11 +432,13 @@ This file is part of the deliverable, not an afterthought.
 
 ---
 
-## 11. Next steps
+## 12. Next steps
 
 - **Step 2**: done. Gate evidence: 3-member etcd with one leader, 5/5 nodes Ready
   through the NLB, all kube-system pods Running, `cilium status` OK, cross-node
   ping with 0% loss, 3/3 healthy NLB targets.
-- **Step 3**: Argo CD via IaC, GitHub Helm chart source, `Application`/`AppProject`.
+- **Step 3**: implemented. Gate: Argo CD pods Running, Application `poc2-demo`
+  `Synced`/`Healthy` from GitHub, demo pods on workers, no repo-server auth/TLS
+  errors. Run `scripts/run-playbook.sh validate-step3.yml` after pushing.
 - **Step 4**: etcd 3→5→fault→3. Requires a vCPU quota increase first.
 - **Step 5**: GPU worker plus the `cloud-native-ai-lab` adaptations.

@@ -1,0 +1,7 @@
+---
+# Argo CD plus the AppProject/Application that point at the public Git repo.
+- name: Install Argo CD and register the demo application
+  hosts: control_plane[0]
+  gather_facts: false
+  roles:
+    - argocd
