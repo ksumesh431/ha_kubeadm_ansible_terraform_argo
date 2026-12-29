@@ -11,11 +11,10 @@ This guide is the operational companion to:
 | `TERRAFORM.md` | Terraform guardrails (state, pins, secrets, tagging) |
 | `DEVELOPER_GUIDE.md` | This file: how to actually run, verify and change the stack |
 
-**Status (verified 2026-12-10):** Steps 1-3 are implemented. Steps 1 and 2 are
-validated on a live build: Kubernetes 1.36.8, external etcd 3.7.4, Cilium 1.20.5
-with kube-proxy replacement. Step 3 (Argo CD + GitOps) is validated once the
-project is pushed to GitHub and `validate-step3.yml` passes. Steps 4-5 are not
-started.
+**Status (verified 2026-12-29):** Steps 1-3 are complete and validated on a live
+build: Kubernetes 1.36.8, external etcd 3.7.4, Cilium 1.20.5 with kube-proxy
+replacement, and Argo CD 1.20.9/v3.6.4 syncing `poc2-demo` from GitHub
+(`Synced`/`Healthy`). Steps 4-5 are not started.
 
 ---
 
@@ -437,8 +436,9 @@ This file is part of the deliverable, not an afterthought.
 - **Step 2**: done. Gate evidence: 3-member etcd with one leader, 5/5 nodes Ready
   through the NLB, all kube-system pods Running, `cilium status` OK, cross-node
   ping with 0% loss, 3/3 healthy NLB targets.
-- **Step 3**: implemented. Gate: Argo CD pods Running, Application `poc2-demo`
-  `Synced`/`Healthy` from GitHub, demo pods on workers, no repo-server auth/TLS
-  errors. Run `scripts/run-playbook.sh validate-step3.yml` after pushing.
+- **Step 3**: done (2026-12-29). Gate evidence: Argo CD 4/4 deployments
+  available and 5/5 pods Running, Application `poc2-demo` `Synced`/`Healthy` with
+  0 comparison errors from commit `169002e`, 2/2 demo pods Running on `worker-*`,
+  2 Service endpoints, no repo-server auth/TLS errors.
 - **Step 4**: etcd 3→5→fault→3. Requires a vCPU quota increase first.
 - **Step 5**: GPU worker plus the `cloud-native-ai-lab` adaptations.
