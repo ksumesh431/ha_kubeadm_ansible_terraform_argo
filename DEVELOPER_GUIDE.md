@@ -296,7 +296,7 @@ not it is used.
 
 | Object | Name | Notes |
 |---|---|---|
-| AppProject | `poc2` | sources restricted to one repository, namespaced destinations only |
+| AppProject | `poc2` | sources restricted to one repository, namespaced destinations, plus `Namespace` as the only cluster-scoped resource (needed by `CreateNamespace=true`) |
 | Application | `poc2-demo` | `path: charts/poc2-demo`, branch `main`, automated prune + selfHeal |
 | Destination namespace | `poc2-demo` | created by the sync (`CreateNamespace=true`) |
 

@@ -12,8 +12,13 @@ spec:
   destinations:
     - server: https://kubernetes.default.svc
       namespace: {{ argocd_demo_namespace }}
-  # The demo chart is namespaced-only, so no cluster-scoped resources are allowed.
-  clusterResourceWhitelist: []
+  # The demo chart is namespaced-only. Namespace is the one cluster-scoped
+  # resource allowed, because the Application creates its destination namespace
+  # with CreateNamespace=true; without it the sync fails with
+  # "resource :Namespace is not permitted in project poc2".
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace
   namespaceResourceWhitelist:
     - group: "*"
       kind: "*"
