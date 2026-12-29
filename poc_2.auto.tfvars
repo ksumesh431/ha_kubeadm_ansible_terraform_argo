@@ -114,6 +114,24 @@ nodes = {
     volume_gb     = 20
   }
 
+  # Step 4 scale-up (3 -> 5 quorum). Remove these two entries for the 5 -> 3
+  # scale-down. They add 4 vCPU: 20 total, so the Standard On-Demand quota must
+  # be at least 20 before apply will succeed.
+  etcd-4 = {
+    role          = "etcd"
+    az_index      = 0
+    private_ip    = "10.30.0.11"
+    instance_type = "t3.small"
+    volume_gb     = 20
+  }
+  etcd-5 = {
+    role          = "etcd"
+    az_index      = 1
+    private_ip    = "10.30.4.11"
+    instance_type = "t3.small"
+    volume_gb     = 20
+  }
+
   cp-1 = {
     role          = "control-plane"
     az_index      = 0

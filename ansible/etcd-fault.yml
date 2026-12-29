@@ -1,0 +1,14 @@
+---
+# Step 4B: fault injection while the quorum is five.
+#
+# Stops etcd on etcd-5 only. The instance and its data stay in place, so the
+# failure is controlled and reversible, and 4C can remove the member cleanly.
+# Quorum for 5 members is 3, so the remaining 4 keep the cluster writable.
+- name: Stop etcd on the fault member
+  hosts: poc2-etcd-5
+  gather_facts: false
+  tasks:
+    - name: Stop etcd on the fault member
+      ansible.builtin.systemd:
+        name: etcd
+        state: stopped

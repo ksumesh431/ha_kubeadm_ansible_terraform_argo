@@ -431,7 +431,77 @@ This file is part of the deliverable, not an afterthought.
 
 ---
 
-## 12. Next steps
+## 12. Step 4: etcd quorum 3 -> 5 -> fault -> 3
+
+Step 4 is three phases, each with its own validation. Terraform apply/remove of
+the two extra etcd nodes is always run by you; the rest is Ansible over SSM.
+
+| Phase | What happens | Playbooks |
+|---|---|---|
+| 4A scale up | add `etcd-4` (10.30.0.11, az0) and `etcd-5` (10.30.4.11, az1), issue their certs, `member add`, start with `initial-cluster-state=existing`, point kube-apiserver at five endpoints | `etcd-scale-up.yml`, `validate-step4.yml -e phase=4a` |
+| 4B fault | stop etcd on `etcd-5` (4 of 5 remain, quorum is 3), prove API writes and Argo CD still work | `etcd-fault.yml`, `validate-step4.yml -e phase=4b` |
+| 4C scale down | stop `etcd-4`, `member remove` both extras, point kube-apiserver back at three endpoints, remove the nodes from Terraform | `etcd-scale-down.yml`, then terraform apply (you), then `validate-step4.yml -e phase=4c` |
+
+### Commands
+
+```bash
+# --- 4A: 3 -> 5 ---
+# poc_2.auto.tfvars already contains etcd-4 and etcd-5 (added for Step 4A).
+terraform apply                              # YOU run this: 2 to add
+scripts/render-terraform-vars.sh
+scripts/run-playbook.sh etcd-scale-up.yml
+scripts/run-playbook.sh validate-step4.yml -e phase=4a
+
+# --- 4B: fault injection ---
+scripts/run-playbook.sh etcd-fault.yml
+scripts/run-playbook.sh validate-step4.yml -e phase=4b
+
+# --- 4C: 5 -> 3 ---
+scripts/run-playbook.sh etcd-scale-down.yml
+# then delete the etcd-4 and etcd-5 entries from `nodes` in poc_2.auto.tfvars
+terraform apply                              # YOU run this: 2 to destroy
+scripts/render-terraform-vars.sh
+scripts/run-playbook.sh validate-step4.yml -e phase=4c
+```
+
+### What changes in the code
+
+- `compute.tf` precondition accepts 3 or 5 etcd members; `tests/step1.tftest.hcl`
+  accepts 8 or 10 nodes.
+- `etcd.service.j2` takes `etcd_initial_cluster_state` (default `new`). Bootstrap
+  members always render `--initial-cluster` from the fixed
+  `etcd_bootstrap_initial_cluster`, so adding members never rewrites or restarts
+  etcd-1/2/3. New members render `--initial-cluster-state=existing` only.
+- `etcd.yml` is guarded to bootstrap members; **never use it for etcd-4/5**.
+- `etcd-scale-up.yml` runs `etcd-pki` for the five members, `member add`s the
+  missing ones on `poc2-etcd-1`, starts them one at a time, waits for health, then
+  patches kube-apiserver on each control plane (serial) and the `kubeadm-config`
+  ConfigMap.
+- `etcd-scale-down.yml` stops etcd-4/5, `member remove`s them, waits for the
+  three bootstrap members to be healthy, then patches kube-apiserver back to the
+  three bootstrap endpoints.
+- `roles/kube_apiserver_etcd_endpoints` rewrites the `--etcd-servers=` line in
+  `/etc/kubernetes/manifests/kube-apiserver.yaml`, waits for local `/readyz`, and
+  (on the first control plane) updates the ConfigMap.
+
+### Gotchas
+
+- **vCPU quota**: adding the two `t3.small` nodes takes the account from 16 to
+  20 vCPU. The Standard On-Demand quota (`L-1216C47A`, `ap-southeast-2`) must be
+  raised to at least 20 before `terraform apply` can succeed.
+- **Host names in playbooks are inventory names** (`poc2-etcd-1`, `poc2-etcd-5`),
+  not Terraform keys (`etcd-1`, `etcd-5`).
+- **Do not run `etcd.yml` after scaling up.** It is guarded to the bootstrap
+  members, but running it on etcd-4/5 would rewrite their units as `new`.
+- kube-apiserver restarts when its manifest changes; the role does that one
+  control plane at a time so the NLB keeps serving.
+- `validate-step4.yml` needs `-e phase=4a|4b|4c`. Membership and leader are read
+  from the three bootstrap endpoints; health is counted across the phase's
+  endpoint set (5 for 4a, 5 with 4 healthy for 4b, 3 for 4c).
+
+---
+
+## 13. Next steps
 
 - **Step 2**: done. Gate evidence: 3-member etcd with one leader, 5/5 nodes Ready
   through the NLB, all kube-system pods Running, `cilium status` OK, cross-node
@@ -440,5 +510,6 @@ This file is part of the deliverable, not an afterthought.
   available and 5/5 pods Running, Application `poc2-demo` `Synced`/`Healthy` with
   0 comparison errors from commit `169002e`, 2/2 demo pods Running on `worker-*`,
   2 Service endpoints, no repo-server auth/TLS errors.
-- **Step 4**: etcd 3→5→fault→3. Requires a vCPU quota increase first.
+- **Step 4**: implemented (see section 12). 4A needs a vCPU quota increase to at
+  least 20 before `terraform apply`; 4B/4C follow once 4A's gate passes.
 - **Step 5**: GPU worker plus the `cloud-native-ai-lab` adaptations.

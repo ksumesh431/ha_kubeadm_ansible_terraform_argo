@@ -1,0 +1,82 @@
+---
+# Step 4A: scale the external etcd quorum from 3 to 5 members.
+#
+# Preconditions: terraform apply added etcd-4 and etcd-5, and
+# scripts/render-terraform-vars.sh was re-run so etcd_members, etcd_endpoints
+# and etcd_initial_cluster describe five members.
+#
+# Existing members are not touched: their units keep the fixed bootstrap
+# --initial-cluster, so nothing restarts them.
+
+- name: Issue certificates for the expanded etcd membership
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  roles:
+    - etcd_pki
+
+- name: Add the new members to the etcd cluster
+  hosts: poc2-etcd-1
+  gather_facts: false
+  tasks:
+    - name: Read the current etcd membership
+      ansible.builtin.command:
+        cmd: >-
+          /usr/local/bin/etcdctl --endpoints={{ etcd_bootstrap_endpoints | join(',') }}
+          --cacert=/etc/etcd/ca.crt --cert=/etc/etcd/admin.crt --key=/etc/etcd/admin.key
+          member list -w json
+      register: etcd_members_now
+      changed_when: false
+
+    - name: Add etcd members that are not yet part of the cluster
+      ansible.builtin.command:
+        cmd: >-
+          /usr/local/bin/etcdctl --endpoints={{ etcd_bootstrap_endpoints | join(',') }}
+          --cacert=/etc/etcd/ca.crt --cert=/etc/etcd/admin.crt --key=/etc/etcd/admin.key
+          member add {{ item.name }} --peer-urls=https://{{ item.ip }}:2380
+      loop: "{{ etcd_members | rejectattr('name', 'in', etcd_present_names) | list }}"
+      loop_control:
+        label: "{{ item.name }}"
+      vars:
+        etcd_present_names: "{{ (etcd_members_now.stdout | from_json).members | map(attribute='name') | list }}"
+
+- name: Start the new etcd members one at a time
+  hosts: etcd
+  serial: 1
+  gather_facts: true
+  vars:
+    etcd_initial_cluster_state: existing
+  roles:
+    - role: etcd
+      when: poc2_node.name in etcd_new_member_names
+
+- name: Wait for every etcd member to be healthy
+  hosts: poc2-etcd-1
+  gather_facts: false
+  tasks:
+    - name: Check etcd health across all five members
+      ansible.builtin.command:
+        cmd: >-
+          /usr/local/bin/etcdctl --endpoints={{ etcd_endpoints | join(',') }}
+          --cacert=/etc/etcd/ca.crt --cert=/etc/etcd/admin.crt --key=/etc/etcd/admin.key
+          endpoint health
+      register: etcd_health
+      until: etcd_health.rc == 0
+      retries: 30
+      delay: 10
+      changed_when: false
+
+    - name: Show etcd member health
+      ansible.builtin.debug:
+        var: etcd_health.stdout_lines
+
+- name: Point kube-apiserver at all five etcd endpoints
+  hosts: control_plane
+  serial: 1
+  gather_facts: false
+  vars:
+    etcd_api_endpoints: "{{ etcd_endpoints }}"
+  roles:
+    - kube_apiserver_etcd_endpoints

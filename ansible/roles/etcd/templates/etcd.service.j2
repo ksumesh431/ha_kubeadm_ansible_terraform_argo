@@ -16,9 +16,13 @@ ExecStart=/usr/local/bin/etcd \
   --advertise-client-urls=https://{{ ip }}:2379 \
   --listen-peer-urls=https://{{ ip }}:2380 \
   --initial-advertise-peer-urls=https://{{ ip }}:2380 \
-  --initial-cluster={{ etcd_initial_cluster }} \
+{% if etcd_initial_cluster_state == 'new' %}
+  --initial-cluster={{ etcd_bootstrap_initial_cluster }} \
   --initial-cluster-state=new \
   --initial-cluster-token={{ etcd_initial_cluster_token }} \
+{% else %}
+  --initial-cluster-state=existing \
+{% endif %}
   --cert-file=/etc/etcd/server.crt \
   --key-file=/etc/etcd/server.key \
   --trusted-ca-file=/etc/etcd/ca.crt \

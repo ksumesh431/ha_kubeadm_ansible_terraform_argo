@@ -6,8 +6,12 @@
   # quorum exists, and the unit is Type=notify, so starting one member alone
   # blocks systemd (and the SSM task) indefinitely. Parallel start forms quorum
   # in seconds; the health wait below is what proves readiness.
+  #
+  # Bootstrap members only. Members added in Step 4 join via etcd-scale-up.yml
+  # with initial-cluster-state=existing and must not be touched here.
   roles:
-    - etcd
+    - role: etcd
+      when: poc2_node.name in etcd_bootstrap_members
 
 - name: Wait for a healthy three-member etcd quorum
   hosts: etcd

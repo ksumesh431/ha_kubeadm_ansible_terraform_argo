@@ -35,6 +35,24 @@ etcd_quota_backend_bytes: "2147483648"   # 2 GiB against a 20 GB volume
 etcd_ca_validity: "+3650d"
 etcd_leaf_validity: "+1825d"
 
+# Step 4: the original three members. Their units always render --initial-cluster
+# from this fixed string, so adding etcd-4/5 never rewrites or restarts them.
+etcd_bootstrap_members:
+  - etcd-1
+  - etcd-2
+  - etcd-3
+etcd_bootstrap_initial_cluster: "etcd-1=https://10.30.0.10:2380,etcd-2=https://10.30.4.10:2380,etcd-3=https://10.30.8.10:2380"
+etcd_bootstrap_endpoints:
+  - https://10.30.0.10:2379
+  - https://10.30.4.10:2379
+  - https://10.30.8.10:2379
+
+# Terraform node names (etcd-4, etcd-5) outside the bootstrap set. Empty at 3 members.
+etcd_new_member_names: "{{ (etcd_members | map(attribute='name') | list) | difference(etcd_bootstrap_members) }}"
+
+# Member stopped by the Step 4B fault injection.
+etcd_fault_member: etcd-5
+
 # ------------------------------------------------------------------------------
 # Helm and Cilium
 # ------------------------------------------------------------------------------

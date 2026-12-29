@@ -1,0 +1,65 @@
+---
+# Step 4C: scale the external etcd quorum from 5 back to 3.
+#
+# Removes etcd-4 and etcd-5 from the etcd cluster and points kube-apiserver back
+# at the three bootstrap endpoints. The two instances are then removed by
+# deleting them from `nodes` in poc_2.auto.tfvars and running terraform apply
+# (user-run), followed by scripts/render-terraform-vars.sh.
+
+- name: Stop the extra etcd members
+  hosts: etcd
+  gather_facts: false
+  tasks:
+    - name: Stop etcd on the members being removed
+      ansible.builtin.systemd:
+        name: etcd
+        state: stopped
+      when: poc2_node.name in etcd_new_member_names
+
+- name: Remove the extra members from the etcd cluster
+  hosts: poc2-etcd-1
+  gather_facts: false
+  tasks:
+    - name: Read the current etcd membership
+      ansible.builtin.command:
+        cmd: >-
+          /usr/local/bin/etcdctl --endpoints={{ etcd_bootstrap_endpoints | join(',') }}
+          --cacert=/etc/etcd/ca.crt --cert=/etc/etcd/admin.crt --key=/etc/etcd/admin.key
+          member list -w json
+      register: etcd_members_now
+      changed_when: false
+
+    - name: Remove members outside the bootstrap set
+      ansible.builtin.command:
+        cmd: >-
+          /usr/local/bin/etcdctl --endpoints={{ etcd_bootstrap_endpoints | join(',') }}
+          --cacert=/etc/etcd/ca.crt --cert=/etc/etcd/admin.crt --key=/etc/etcd/admin.key
+          member remove {{ item.id }}
+      loop: "{{ (etcd_members_now.stdout | from_json).members | selectattr('name', 'in', etcd_new_member_names) | list }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Wait for the three bootstrap members to be healthy
+      ansible.builtin.command:
+        cmd: >-
+          /usr/local/bin/etcdctl --endpoints={{ etcd_bootstrap_endpoints | join(',') }}
+          --cacert=/etc/etcd/ca.crt --cert=/etc/etcd/admin.crt --key=/etc/etcd/admin.key
+          endpoint health
+      register: etcd_health
+      until: etcd_health.rc == 0
+      retries: 30
+      delay: 10
+      changed_when: false
+
+    - name: Show etcd member health
+      ansible.builtin.debug:
+        var: etcd_health.stdout_lines
+
+- name: Point kube-apiserver back at the three bootstrap etcd endpoints
+  hosts: control_plane
+  serial: 1
+  gather_facts: false
+  vars:
+    etcd_api_endpoints: "{{ etcd_bootstrap_endpoints }}"
+  roles:
+    - kube_apiserver_etcd_endpoints

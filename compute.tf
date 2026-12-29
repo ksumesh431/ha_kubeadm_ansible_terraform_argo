@@ -11,8 +11,8 @@ resource "terraform_data" "input_validation" {
 
   lifecycle {
     precondition {
-      condition     = length([for n in values(var.nodes) : n if n.role == "etcd"]) == 3
-      error_message = "nodes must contain exactly 3 entries with role = etcd: the external etcd quorum is 3 members in Step 1."
+      condition     = contains([3, 5], length([for n in values(var.nodes) : n if n.role == "etcd"]))
+      error_message = "nodes must contain 3 or 5 entries with role = etcd: Step 4 scales the external etcd quorum 3 -> 5 -> 3."
     }
 
     precondition {

@@ -1,0 +1,40 @@
+---
+# Update etcd.external.endpoints inside the kubeadm-config ConfigMap so future
+# kubeadm operations regenerate manifests with the same endpoint list.
+- name: Read the kubeadm-config ConfigMap
+  ansible.builtin.command:
+    cmd: >-
+      kubectl --kubeconfig /etc/kubernetes/admin.conf -n kube-system
+      get configmap kubeadm-config -o jsonpath={.data.ClusterConfiguration}
+  register: kubeadm_cm_raw
+  changed_when: false
+
+- name: Update etcd endpoints in the kubeadm-config ConfigMap
+  ansible.builtin.shell:
+    executable: /bin/bash
+    cmd: |
+      set -euo pipefail
+      KC="--kubeconfig /etc/kubernetes/admin.conf"
+      PATCH="$(CURRENT="$KUBEADM_CM" TARGET="$TARGET_ENDPOINTS" python3 - <<'PY'
+      import json, os, yaml
+      cfg = yaml.safe_load(os.environ["CURRENT"])
+      target = json.loads(os.environ["TARGET"])
+      external = cfg.setdefault("etcd", {}).setdefault("external", {})
+      current = external.get("endpoints") or []
+      if sorted(current) == sorted(target):
+          print("")
+      else:
+          external["endpoints"] = target
+          print(json.dumps({"data": {"ClusterConfiguration": yaml.safe_dump(cfg, default_flow_style=False)}}))
+      PY
+      )"
+      if [ -z "$PATCH" ]; then
+        echo "kubeadm-config endpoints already current"
+      else
+        kubectl $KC -n kube-system patch configmap kubeadm-config --type merge -p "$PATCH"
+      fi
+    environment:
+      KUBEADM_CM: "{{ kubeadm_cm_raw.stdout }}"
+      TARGET_ENDPOINTS: "{{ etcd_api_endpoints | to_json }}"
+  register: kubeadm_cm_patch
+  changed_when: "'already current' not in kubeadm_cm_patch.stdout"

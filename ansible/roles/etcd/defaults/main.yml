@@ -1,0 +1,5 @@
+---
+# "new" bootstraps the original 3-member cluster. The Step 4 scale-up overrides
+# this to "existing" for etcd-4/5, which join the running cluster after
+# `etcdctl member add`.
+etcd_initial_cluster_state: new

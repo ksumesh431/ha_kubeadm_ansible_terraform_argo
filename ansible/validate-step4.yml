@@ -1,0 +1,218 @@
+---
+# Step 4 validation gate. Pass -e phase=4a | 4b | 4c.
+#
+#   4a  five members, all healthy, apiserver on five endpoints
+#   4b  five members, four healthy (etcd-5 stopped), apiserver on five endpoints
+#   4c  three members, all healthy, apiserver on three endpoints
+#
+# Membership and leader are always read from the three bootstrap endpoints,
+# which are up in every phase; health is checked across the phase's endpoint set.
+
+- name: Validate the etcd quorum change
+  hosts: poc2-etcd-1
+  gather_facts: false
+  vars:
+    step4_phase: "{{ phase | default('4a') }}"
+    etcd_health_endpoints: "{{ etcd_bootstrap_endpoints if step4_phase == '4c' else etcd_endpoints }}"
+    etcd_expected_members: "{{ 3 if step4_phase == '4c' else 5 }}"
+    etcd_expected_healthy: "{{ {'4a': 5, '4b': 4, '4c': 3}[step4_phase] }}"
+  tasks:
+    - name: Read the etcd membership
+      ansible.builtin.command:
+        cmd: >-
+          /usr/local/bin/etcdctl --endpoints={{ etcd_bootstrap_endpoints | join(',') }}
+          --cacert=/etc/etcd/ca.crt --cert=/etc/etcd/admin.crt --key=/etc/etcd/admin.key
+          member list -w json
+      register: step4_members_raw
+      changed_when: false
+
+    - name: Assert the etcd member count
+      ansible.builtin.assert:
+        that:
+          - (step4_members_raw.stdout | from_json).members | length == etcd_expected_members | int
+        fail_msg: >-
+          expected {{ etcd_expected_members }} etcd members, got
+          {{ (step4_members_raw.stdout | from_json).members | map(attribute='name') | list }}
+        success_msg: >-
+          {{ step4_phase }}: {{ etcd_expected_members }} etcd members present
+          ({{ (step4_members_raw.stdout | from_json).members | map(attribute='name') | sort | list }})
+
+    - name: Read etcd endpoint status from the bootstrap members
+      ansible.builtin.command:
+        cmd: >-
+          /usr/local/bin/etcdctl --endpoints={{ etcd_bootstrap_endpoints | join(',') }}
+          --cacert=/etc/etcd/ca.crt --cert=/etc/etcd/admin.crt --key=/etc/etcd/admin.key
+          endpoint status -w json
+      register: step4_status_raw
+      changed_when: false
+
+    - name: Assert a single elected leader
+      ansible.builtin.assert:
+        that:
+          - step4_leaders | length == 1
+          - step4_leaders[0] != 0
+        fail_msg: "etcd does not report exactly one leader: {{ step4_leaders }}"
+        success_msg: "etcd reports a single elected leader"
+      vars:
+        step4_leaders: >-
+          {{ step4_status_raw.stdout | from_json
+             | map(attribute='Status')
+             | map(attribute='leader')
+             | unique | list }}
+
+    - name: Check etcd endpoint health across the phase endpoint set
+      ansible.builtin.command:
+        cmd: >-
+          /usr/local/bin/etcdctl --endpoints={{ etcd_health_endpoints | join(',') }}
+          --cacert=/etc/etcd/ca.crt --cert=/etc/etcd/admin.crt --key=/etc/etcd/admin.key
+          endpoint health
+      register: step4_health
+      changed_when: false
+      failed_when: false
+
+    - name: Assert the expected number of healthy etcd endpoints
+      ansible.builtin.assert:
+        that:
+          - step4_healthy_lines | length == etcd_expected_healthy | int
+        fail_msg: >-
+          expected {{ etcd_expected_healthy }} healthy endpoints, got
+          {{ step4_healthy_lines | length }}:
+          {{ step4_health.stdout }}
+        success_msg: "{{ step4_healthy_lines | length }} etcd endpoints healthy"
+      vars:
+        step4_healthy_lines: "{{ step4_health.stdout.split('\n') | select('search', 'is healthy') | list }}"
+
+- name: Validate the fault member is down (4b only)
+  hosts: poc2-etcd-5
+  gather_facts: false
+  tasks:
+    - name: Read the etcd service state on the fault member
+      ansible.builtin.command:
+        cmd: systemctl is-active etcd
+      register: fault_state
+      changed_when: false
+      failed_when: false
+      when: (phase | default('4a')) == '4b'
+
+    - name: Assert etcd is stopped on the fault member
+      ansible.builtin.assert:
+        that:
+          - fault_state.stdout | trim != 'active'
+        fail_msg: "etcd is still active on the fault member"
+        success_msg: "etcd is stopped on the fault member"
+      when: (phase | default('4a')) == '4b'
+
+- name: Validate the API server and the GitOps loop
+  hosts: control_plane[0]
+  gather_facts: false
+  vars:
+    step4_phase: "{{ phase | default('4a') }}"
+    expected_api_endpoints: "{{ 3 if step4_phase == '4c' else 5 }}"
+  tasks:
+    - name: Count etcd endpoints in the kube-apiserver manifest
+      ansible.builtin.shell:
+        cmd: |
+          set -o pipefail
+          grep -o -- '--etcd-servers=[^ ]*' /etc/kubernetes/manifests/kube-apiserver.yaml \
+            | sed 's/^--etcd-servers=//' | tr ',' '\n' | sed '/^$/d' | wc -l
+        executable: /bin/bash
+      register: api_endpoint_count
+      changed_when: false
+
+    - name: Assert kube-apiserver lists the expected etcd endpoints
+      ansible.builtin.assert:
+        that:
+          - api_endpoint_count.stdout | trim | int == expected_api_endpoints | int
+        fail_msg: >-
+          kube-apiserver has {{ api_endpoint_count.stdout | trim }} etcd endpoints,
+          expected {{ expected_api_endpoints }}
+        success_msg: "kube-apiserver uses {{ api_endpoint_count.stdout | trim }} etcd endpoints"
+
+    - name: Read node readiness
+      ansible.builtin.shell:
+        cmd: |
+          set -o pipefail
+          kubectl --kubeconfig /etc/kubernetes/admin.conf get nodes -o json | python3 -c '
+          import json, sys
+          items = json.load(sys.stdin)["items"]
+          ready = [n for n in items if any(c["type"] == "Ready" and c["status"] == "True" for c in n["status"]["conditions"])]
+          print(len(items), len(ready))'
+        executable: /bin/bash
+      register: node_ready
+      changed_when: false
+
+    - name: Assert all five nodes are Ready
+      ansible.builtin.assert:
+        that:
+          - node_ready.stdout.split()[0] | int == 5
+          - node_ready.stdout.split()[1] | int == 5
+        fail_msg: "node readiness is {{ node_ready.stdout }}"
+        success_msg: "5/5 nodes Ready"
+
+    - name: Prove a write through the API works
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: |
+          set -euo pipefail
+          KC="--kubeconfig /etc/kubernetes/admin.conf"
+          kubectl $KC -n default create configmap poc2-step4-write-test \
+            --from-literal=phase={{ step4_phase }} --dry-run=client -o yaml | kubectl $KC apply -f -
+          kubectl $KC -n default get configmap poc2-step4-write-test -o jsonpath='{.data.phase}{"\n"}'
+          kubectl $KC -n default delete configmap poc2-step4-write-test --ignore-not-found
+      register: write_test
+      changed_when: false
+
+    - name: Assert the API write succeeded
+      ansible.builtin.assert:
+        that:
+          - write_test.stdout_lines[0] | trim == step4_phase
+        fail_msg: "API write test failed: {{ write_test.stdout }}"
+        success_msg: "API read/write succeeded during phase {{ step4_phase }}"
+
+    - name: Read the Application sync and health state
+      ansible.builtin.shell:
+        cmd: |
+          set -o pipefail
+          kubectl --kubeconfig /etc/kubernetes/admin.conf -n argocd get application poc2-demo -o json | python3 -c '
+          import json, sys
+          a = json.load(sys.stdin)
+          st = a.get("status", {})
+          sync = st.get("sync", {}).get("status", "")
+          health = st.get("health", {}).get("status", "")
+          print("sync=%s health=%s" % (sync, health))
+          sys.exit(0 if sync == "Synced" and health == "Healthy" else 1)'
+        executable: /bin/bash
+      register: argo_app
+      changed_when: false
+      retries: 20
+      delay: 10
+      until: argo_app.rc == 0
+
+    - name: Assert Argo CD stays Synced and Healthy
+      ansible.builtin.assert:
+        that:
+          - argo_app.rc == 0
+        fail_msg: "Application poc2-demo is not Synced/Healthy: {{ argo_app.stdout }}"
+        success_msg: "Argo CD Application poc2-demo: {{ argo_app.stdout | trim }}"
+
+- name: Validate the NLB targets from the controller
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Read target health from the API target group
+      ansible.builtin.command:
+        cmd: >-
+          aws elbv2 describe-target-health --region {{ aws_region }}
+          --target-group-arn {{ target_group_arn }}
+          --query "TargetHealthDescriptions[].TargetHealth.State" --output text
+      register: tg_health
+      changed_when: false
+
+    - name: Assert all three API targets are healthy
+      ansible.builtin.assert:
+        that:
+          - tg_health.stdout.split() | length == 3
+          - tg_health.stdout.split() | unique == ['healthy']
+        fail_msg: "NLB targets are not all healthy: {{ tg_health.stdout }}"
+        success_msg: "3/3 API targets healthy"

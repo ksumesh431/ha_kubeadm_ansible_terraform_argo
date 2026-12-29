@@ -1,0 +1,31 @@
+---
+# Point kube-apiserver at a new etcd endpoint list. Run with serial: 1 over the
+# control planes so the API stays reachable through the NLB while each static
+# pod restarts.
+- name: Patch --etcd-servers in the kube-apiserver manifest
+  ansible.builtin.replace:
+    path: /etc/kubernetes/manifests/kube-apiserver.yaml
+    regexp: '(?m)^(\s*-\s+--etcd-servers=).*$'
+    replace: '\1{{ etcd_api_endpoints | join(",") }}'
+  register: apiserver_patch
+
+- name: Give kubelet a moment to notice the manifest change
+  ansible.builtin.pause:
+    seconds: 8
+  when: apiserver_patch is changed
+
+- name: Wait for the local kube-apiserver to be ready again
+  ansible.builtin.command:
+    cmd: >-
+      kubectl --kubeconfig /etc/kubernetes/admin.conf
+      --server=https://127.0.0.1:6443 get --raw /readyz
+  register: apiserver_ready
+  until: apiserver_ready.rc == 0 and apiserver_ready.stdout | trim == 'ok'
+  retries: 40
+  delay: 5
+  changed_when: false
+  when: apiserver_patch is changed
+
+- name: Keep the kubeadm-config ConfigMap in step with the apiserver
+  ansible.builtin.include_tasks: configmap.yml
+  when: inventory_hostname == groups['control_plane'][0]
