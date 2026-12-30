@@ -96,7 +96,7 @@ enable_ssm_vpc_endpoints = false
 # 24 vCPU; 3 etcd = 14 vCPU, 5 etcd = 18 vCPU.
 # -----------------------------------------------------------------------------
 
-etcd_count          = 3
+etcd_count          = 5
 control_plane_count = 3
 worker_count        = 1
 

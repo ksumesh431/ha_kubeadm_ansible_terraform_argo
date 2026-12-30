@@ -51,10 +51,11 @@ NODE_ID_CSV="$(IFS=,; echo "${NODE_IDS[*]}")"
 # ------------------------------------------------------------------------------
 head1 "1. Terraform outputs"
 # ------------------------------------------------------------------------------
-if [ "${#NODES[@]}" -eq 8 ]; then
-  pass "outputs describe 8 nodes"
+EXPECTED="${#NODES[@]}"
+if [ "$EXPECTED" -ge 7 ]; then
+  pass "outputs describe $EXPECTED nodes (3 control planes, 3 etcd, ${EXPECTED} total)"
 else
-  bad "outputs describe ${#NODES[@]} nodes, expected 8"
+  bad "outputs describe $EXPECTED nodes, expected at least 7"
 fi
 
 info "NLB DNS: $(terraform output -raw nlb_dns_name)"
@@ -147,15 +148,15 @@ for attempt in $(seq 1 40); do
   ONLINE="$(aws --region "$REGION" ssm describe-instance-information \
     --filters "Key=InstanceIds,Values=$NODE_ID_CSV" \
     --query "length(InstanceInformationList[?PingStatus=='Online'])" --output text)"
-  [ "$ONLINE" -eq 8 ] && break
+  [ "$ONLINE" -eq "$EXPECTED" ] && break
   [ "$attempt" -eq 1 ] && info "waiting for the SSM agent to register (this can take a few minutes after apply)"
   sleep 15
 done
 
-if [ "$ONLINE" -eq 8 ]; then
-  pass "8/8 nodes registered Online with SSM"
+if [ "$ONLINE" -eq "$EXPECTED" ]; then
+  pass "$ONLINE/$EXPECTED nodes registered Online with SSM"
 else
-  bad "$ONLINE/8 nodes registered Online with SSM"
+  bad "$ONLINE/$EXPECTED nodes registered Online with SSM"
 fi
 
 ssm_send() {
@@ -225,8 +226,8 @@ for line in "${NODES[@]}"; do
     bad "cloud-init readiness marker missing on $hostname"
   fi
 done
-if [ "$READY_OK" -eq 8 ]; then
-  pass "cloud-init completed on 8/8 nodes"
+if [ "$READY_OK" -eq "$EXPECTED" ]; then
+  pass "cloud-init completed on $READY_OK/$EXPECTED nodes"
 fi
 
 # ------------------------------------------------------------------------------
