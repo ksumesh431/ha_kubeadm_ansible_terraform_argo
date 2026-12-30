@@ -387,6 +387,11 @@ Certificate lifetimes are set in `00-static.yml`: CA `+3650d`, leaves `+1825d`.
   checks on `etcd[0]` and the cluster checks on `control_plane[0]`.
 - **kubectl through the NLB can time out briefly while targets converge.** The
   gate retries the node and pod reads; a single `i/o timeout` is not a fault.
+- **Never let `kube_packages` stop kubelet.** The role enables kubelet but must
+  not manage its runtime state: re-running it on joined nodes with
+  `state: stopped` takes them NotReady. kubeadm starts kubelet during init/join.
+- **`grep -q` inside a `pipefail` pipeline returns 141** (SIGPIPE) when grep
+  exits early. Version assertions use `grep -F … >/dev/null` instead.
 - **Argo CD polls Git every three minutes**, so a pushed change is not instant and
   the Step 3 gate retries instead of failing on the first look.
 - **The Application cannot sync until the chart is in GitHub.** Argo CD reports a

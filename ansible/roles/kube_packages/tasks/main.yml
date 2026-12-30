@@ -104,8 +104,9 @@
   ansible.builtin.shell:
     cmd: |
       set -o pipefail
-      kubelet --version | grep -q "v{{ kubernetes_version }}"
-      kubectl version --client | grep -q "v{{ kubernetes_version }}"
+      # grep without -q reads stdin to EOF, so pipefail cannot see SIGPIPE (141).
+      kubelet --version | grep -F "v{{ kubernetes_version }}" >/dev/null
+      kubectl version --client | grep -F "v{{ kubernetes_version }}" >/dev/null
     executable: /bin/bash
   changed_when: false
 
@@ -122,4 +123,6 @@
   ansible.builtin.systemd:
     name: kubelet
     enabled: true
-    state: stopped
+    # No state: kubeadm starts kubelet during init/join. Managing state here
+    # would stop kubelet on nodes that already joined whenever this role is
+    # re-run, taking them NotReady.
