@@ -185,7 +185,11 @@
                 command: ["sleep", "3600"]
           EOF
         executable: /bin/bash
+      register: conn_create
       changed_when: true
+      retries: 5
+      delay: 10
+      until: conn_create.rc == 0
 
     - name: Wait for the connectivity pods to be Ready
       ansible.builtin.command:
@@ -195,7 +199,11 @@
       loop:
         - poc2-conn-a
         - poc2-conn-b
+      register: conn_ready
       changed_when: false
+      retries: 5
+      delay: 10
+      until: conn_ready.rc == 0
 
     - name: Read the second pod address
       ansible.builtin.command:
@@ -232,8 +240,12 @@
         cmd: >-
           kubectl --kubeconfig /etc/kubernetes/admin.conf delete pod
           poc2-conn-a poc2-conn-b --ignore-not-found
+      register: conn_delete
       changed_when: false
       failed_when: false
+      retries: 3
+      delay: 5
+      until: conn_delete.rc == 0
 
 # ------------------------------------------------------------------------------
 

@@ -140,6 +140,9 @@
         executable: /bin/bash
       register: node_ready
       changed_when: false
+      retries: 6
+      delay: 10
+      until: node_ready.rc == 0
 
     - name: Assert all five nodes are Ready
       ansible.builtin.assert:
@@ -161,6 +164,9 @@
           kubectl $KC -n default delete configmap poc2-step4-write-test --ignore-not-found
       register: write_test
       changed_when: false
+      retries: 6
+      delay: 10
+      until: write_test.rc == 0
 
     - name: Assert the API write succeeded
       ansible.builtin.assert:
