@@ -115,6 +115,24 @@ nodes = {
     volume_gb     = 20
   }
 
+  # Step 4A scale-up (3 -> 5 quorum). Delete these two entries for the 4C
+  # 5 -> 3 scale-down. They add 4 vCPU (20 total); the ap-southeast-2 Standard
+  # On-Demand quota is 24, so apply fits.
+  etcd-4 = {
+    role          = "etcd"
+    az_index      = 0
+    private_ip    = "10.30.0.11"
+    instance_type = "t3.small"
+    volume_gb     = 20
+  }
+  etcd-5 = {
+    role          = "etcd"
+    az_index      = 1
+    private_ip    = "10.30.4.11"
+    instance_type = "t3.small"
+    volume_gb     = 20
+  }
+
   cp-1 = {
     role          = "control-plane"
     az_index      = 0
