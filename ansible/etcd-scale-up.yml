@@ -36,11 +36,14 @@
           /usr/local/bin/etcdctl --endpoints={{ etcd_bootstrap_endpoints | join(',') }}
           --cacert=/etc/etcd/ca.crt --cert=/etc/etcd/admin.crt --key=/etc/etcd/admin.key
           member add {{ item.name }} --peer-urls=https://{{ item.ip }}:2380
-      loop: "{{ etcd_members | rejectattr('name', 'in', etcd_present_names) | list }}"
+      loop: "{{ etcd_members }}"
       loop_control:
         label: "{{ item.name }}"
+      # Presence is checked by peer URL: unstarted members have no name in the
+      # member list JSON, only ID and peerURLs.
+      when: ('https://' ~ item.ip ~ ':2380') not in etcd_present_peer_urls
       vars:
-        etcd_present_names: "{{ (etcd_members_now.stdout | from_json).members | map(attribute='name') | list }}"
+        etcd_present_peer_urls: "{{ (etcd_members_now.stdout | from_json).members | map(attribute='peerURLs') | flatten | list }}"
 
 - name: Start the new etcd members one at a time
   hosts: etcd

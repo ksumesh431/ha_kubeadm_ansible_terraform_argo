@@ -11,10 +11,12 @@ This guide is the operational companion to:
 | `TERRAFORM.md` | Terraform guardrails (state, pins, secrets, tagging) |
 | `DEVELOPER_GUIDE.md` | This file: how to actually run, verify and change the stack |
 
-**Status (verified 2026-12-29):** Steps 1-3 are complete and validated on a live
-build: Kubernetes 1.36.8, external etcd 3.7.4, Cilium 1.20.5 with kube-proxy
-replacement, and Argo CD 1.20.9/v3.6.4 syncing `poc2-demo` from GitHub
-(`Synced`/`Healthy`). Steps 4-5 are not started.
+**Status (verified 2026-12-30):** Steps 1-3 complete and validated on a live
+build (Kubernetes 1.36.8, external etcd 3.7.4, Cilium 1.20.5 with kube-proxy
+replacement, Argo CD 10.20.9 syncing `poc2-demo` from GitHub). Step 4A
+(etcd 3 -> 5) is done and its gate passes: 5 etcd members, kube-apiserver on 5
+endpoints, 3 control planes + 1 worker. Step 4B (fault injection) and 4C
+(5 -> 3) are next. Step 5 is not started.
 
 ---
 
@@ -24,7 +26,7 @@ replacement, and Argo CD 1.20.9/v3.6.4 syncing `poc2-demo` from GitHub
 |---|---|---|---|---|
 | etcd | 3 | `t3.small` | `10.30.0.10`, `10.30.4.10`, `10.30.8.10` | systemd service, no kubelet/containerd |
 | control plane | 3 | `t3.medium` | `10.30.1.10`, `10.30.5.10`, `10.30.9.10` | kubeadm, NLB targets on 6443 |
-| worker | 2 | `t3.medium` | `10.30.2.10`, `10.30.6.10` | Cilium, Argo CD, lab workloads |
+| worker | 1 | `t3.medium` | `10.30.2.10` | Cilium, Argo CD, lab workloads. Runbook lists 2 workers; 1 is a deliberate cost deviation |
 
 - VPC `10.30.0.0/16`, 9 private /24s (one per role per AZ) + 3 public /24s.
 - Single NAT gateway; VPC flow logs off; SSM interface endpoints off (NAT suffices).
@@ -82,6 +84,8 @@ poc_2_self_managed/
     validate-step1.sh          # read-only Step 1 gate
     install-session-manager-plugin.sh
     bootstrap-ansible.sh       # uv venv + pinned collections
+    bootstrap-ssh.sh           # push the controller SSH key to all nodes (SSH-over-SSM)
+    ssm-ssh-proxy.py           # strips the AWS CLI banner from the SSH-over-SSM stream
     render-terraform-vars.sh   # terraform output -> ansible vars
     run-playbook.sh            # activate venv, set collection path, run
   ansible/
@@ -90,6 +94,7 @@ poc_2_self_managed/
     prepare.yml kube-packages.yml etcd-pki.yml etcd.yml
     control-plane.yml workers.yml cilium.yml validate.yml
     argocd.yml validate-step3.yml
+    etcd-scale-up.yml etcd-fault.yml etcd-scale-down.yml validate-step4.yml
     group_vars/all/00-static.yml   # pins, CIDRs, lifetimes, paths
     group_vars/poc2.yml            # SSM connection + become
     inventory/poc2.aws_ec2.yml     # dynamic inventory from tags
@@ -103,7 +108,7 @@ Generated, gitignored, never committed:
 | Path | Contents |
 |---|---|
 | `.pki/` | etcd CA and certificates (CA key lives only here) |
-| `.state/` | kubeadm bootstrap token, `ca-cert-hash`, `cp-pki/` (reusable control-plane PKI copied from the first control plane) |
+| `.state/` | kubeadm bootstrap token, `ca-cert-hash`, `cp-pki/` (reusable control-plane PKI), `ansible-ssh-key` (SSH-over-SSM key) |
 | `.venv/`, `.ansible/` | controller tooling |
 | `ansible/group_vars/all/10-terraform.yml` | NLB DNS, instance ids, etcd members |
 
@@ -117,12 +122,13 @@ Run everything from the repository root with the local tooling on `PATH`.
 cd ~/scripts_wsl/k8s_gpu_workloads_project/poc_2_self_managed
 export PATH="$HOME/.local/bin:$PATH"
 
-# 1. Infrastructure (VPC, SGs, NLB, 8 nodes, Ansible transfer bucket)
+# 1. Infrastructure (VPC, SGs, NLB, nodes, Ansible transfer bucket)
 terraform apply
 
 # 2. Controller tooling (plugin needs sudo; bootstrap is idempotent)
 sudo scripts/install-session-manager-plugin.sh
 scripts/bootstrap-ansible.sh
+scripts/bootstrap-ssh.sh        # push the controller SSH key to all nodes (SSH-over-SSM)
 
 # 3. Render AWS-derived Ansible variables (must run AFTER apply)
 scripts/render-terraform-vars.sh
@@ -166,6 +172,24 @@ scripts/run-playbook.sh validate-step3.yml
 `prepare.yml` only needs re-running if it failed. Re-running it is harmless, just
 slow.
 
+### Ansible transport: SSH over SSM
+
+Ansible speaks SSH to each instance; the SSH connection is tunnelled through SSM
+Session Manager (`AWS-StartSSHSession`), so port 22 stays closed in every
+security group and no bastion is needed. One SSM session is opened per host and
+reused for the play (`ControlMaster`/`ControlPersist`), with `pipelining = True`.
+
+- `scripts/bootstrap-ssh.sh` generates `.state/ansible-ssh-key` if missing and
+  installs the public key on `ubuntu` on every node via SSM. **Re-run it after
+  any `terraform apply` that creates nodes.**
+- `group_vars/poc2.yml` holds the ProxyCommand and pins
+  `KexAlgorithms=curve25519-sha256`; `scripts/ssm-ssh-proxy.py` strips the AWS CLI
+  `Starting session with SessionId` banner from the stream.
+- Pure SSM transport is kept commented in `group_vars/poc2.yml` as a fallback
+  (it works without sshd or the key, but is ~2x slower).
+- Run only one playbook at a time: concurrent runs share the ControlMaster
+  sockets and ssh falls back to a direct connection (name resolution failure).
+
 ### What each phase does
 
 | Playbook | Hosts | Effect |
@@ -206,10 +230,10 @@ reports that as `INFO`, not a failure.
 
 1. etcd member list is exactly `etcd-1/2/3`, one elected leader, all endpoints
    healthy.
-2. 5/5 nodes `Ready` through the NLB kubeconfig.
+2. 4/4 nodes `Ready` through the NLB kubeconfig (3 control planes + 1 worker).
 3. Every `kube-system` pod `Running` (cilium, cilium-operator, coredns).
 4. `cilium status --brief` reports OK.
-5. A worker-1 pod pings a worker-2 pod with 0% packet loss.
+5. A worker-1 pod pings a cp-1 pod (control-plane toleration) with 0% packet loss.
 6. All three NLB targets are `healthy` (closes Step 1's deferred item).
 
 ### Step 3
@@ -387,6 +411,21 @@ Certificate lifetimes are set in `00-static.yml`: CA `+3650d`, leaves `+1825d`.
   checks on `etcd[0]` and the cluster checks on `control_plane[0]`.
 - **kubectl through the NLB can time out briefly while targets converge.** The
   gate retries the node and pod reads; a single `i/o timeout` is not a fault.
+- **etcd `initial-cluster-state=existing` needs `--initial-cluster`** listing the
+  cluster including the joining member's own name. Omitting it fails with
+  `cannot fetch cluster info from peer urls`; listing only other members fails
+  with `couldn't find local name "<name>" in the initial cluster configuration`.
+  The template passes the full `etcd_initial_cluster` for `existing`.
+- **Unstarted etcd members have no `name` in `member list -w json`** (only `ID`
+  and `peerURLs`). Check membership by peer URL, not name, and use
+  `map(attribute='name', default='')` / `selectattr('name', 'defined')`.
+- **Node-local kubectl must use `--server=https://127.0.0.1:6443`** (127.0.0.1 is
+  in the certSANs); going through the NLB for local admin calls hits transient
+  `i/o timeout`s.
+- **SSH-over-SSM quirks**: AWS CLI v2 prints its session banner to stdout
+  (`ssm-ssh-proxy.py` strips it), and the default `mlkem768x25519-sha256` KEX
+  reply is corrupted through the SSM port session — pin
+  `KexAlgorithms=curve25519-sha256`.
 - **Never let `kube_packages` stop kubelet.** The role enables kubelet but must
   not manage its runtime state: re-running it on joined nodes with
   `state: stopped` takes them NotReady. kubeadm starts kubelet during init/join.
@@ -487,7 +526,10 @@ scripts/run-playbook.sh validate-step4.yml -e phase=4c
   three bootstrap endpoints.
 - `roles/kube_apiserver_etcd_endpoints` rewrites the `--etcd-servers=` line in
   `/etc/kubernetes/manifests/kube-apiserver.yaml`, waits for local `/readyz`, and
-  (on the first control plane) updates the ConfigMap.
+  (on the first control plane) updates the ConfigMap with a single `kubectl patch`
+  argv (JSON built on the controller; no shell/heredoc on the node).
+- **4A is done (2026-12-30)**: 5 etcd members, kube-apiserver on 5 endpoints,
+  `validate-step4.yml -e phase=4a` passes.
 
 ### Gotchas
 
@@ -508,13 +550,15 @@ scripts/run-playbook.sh validate-step4.yml -e phase=4c
 
 ## 13. Next steps
 
-- **Step 2**: done. Gate evidence: 3-member etcd with one leader, 5/5 nodes Ready
+- **Step 2**: done. Gate evidence: 3-member etcd with one leader, 4/4 nodes Ready
   through the NLB, all kube-system pods Running, `cilium status` OK, cross-node
   ping with 0% loss, 3/3 healthy NLB targets.
 - **Step 3**: done (2026-12-29). Gate evidence: Argo CD 4/4 deployments
   available and 5/5 pods Running, Application `poc2-demo` `Synced`/`Healthy` with
   0 comparison errors from commit `169002e`, 2/2 demo pods Running on `worker-*`,
   2 Service endpoints, no repo-server auth/TLS errors.
-- **Step 4**: implemented (see section 12). 4A needs a vCPU quota increase to at
-  least 20 before `terraform apply`; 4B/4C follow once 4A's gate passes.
+- **Step 4**: 4A done (5 etcd members, kube-apiserver on 5 endpoints, gate green).
+  Next: 4B (`etcd-fault.yml`, then `validate-step4.yml -e phase=4b`) and 4C
+  (`etcd-scale-down.yml`, remove etcd-4/5 from `nodes`, `terraform apply`,
+  `validate-step4.yml -e phase=4c`).
 - **Step 5**: GPU worker plus the `cloud-native-ai-lab` adaptations.

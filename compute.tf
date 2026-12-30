@@ -21,8 +21,8 @@ resource "terraform_data" "input_validation" {
     }
 
     precondition {
-      condition     = length([for n in values(var.nodes) : n if n.role == "worker"]) == 2
-      error_message = "nodes must contain exactly 2 entries with role = worker."
+      condition     = contains([1, 2], length([for n in values(var.nodes) : n if n.role == "worker"]))
+      error_message = "nodes must contain 1 or 2 entries with role = worker."
     }
 
     precondition {

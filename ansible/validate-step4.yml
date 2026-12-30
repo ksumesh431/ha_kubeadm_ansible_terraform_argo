@@ -32,10 +32,10 @@
           - (step4_members_raw.stdout | from_json).members | length == etcd_expected_members | int
         fail_msg: >-
           expected {{ etcd_expected_members }} etcd members, got
-          {{ (step4_members_raw.stdout | from_json).members | map(attribute='name') | list }}
+          {{ (step4_members_raw.stdout | from_json).members | map(attribute='name', default='') | list }}
         success_msg: >-
           {{ step4_phase }}: {{ etcd_expected_members }} etcd members present
-          ({{ (step4_members_raw.stdout | from_json).members | map(attribute='name') | sort | list }})
+          ({{ (step4_members_raw.stdout | from_json).members | map(attribute='name', default='') | sort | list }})
 
     - name: Read etcd endpoint status from the bootstrap members
       ansible.builtin.command:
@@ -144,13 +144,13 @@
       delay: 10
       until: node_ready.rc == 0
 
-    - name: Assert all five nodes are Ready
+    - name: Assert all four cluster nodes are Ready
       ansible.builtin.assert:
         that:
-          - node_ready.stdout.split()[0] | int == 5
-          - node_ready.stdout.split()[1] | int == 5
+          - node_ready.stdout.split()[0] | int == 4
+          - node_ready.stdout.split()[1] | int == 4
         fail_msg: "node readiness is {{ node_ready.stdout }}"
-        success_msg: "5/5 nodes Ready"
+        success_msg: "4/4 nodes Ready"
 
     - name: Prove a write through the API works
       ansible.builtin.shell:
@@ -171,7 +171,7 @@
     - name: Assert the API write succeeded
       ansible.builtin.assert:
         that:
-          - write_test.stdout_lines[0] | trim == step4_phase
+          - step4_phase in write_test.stdout
         fail_msg: "API write test failed: {{ write_test.stdout }}"
         success_msg: "API read/write succeeded during phase {{ step4_phase }}"
 

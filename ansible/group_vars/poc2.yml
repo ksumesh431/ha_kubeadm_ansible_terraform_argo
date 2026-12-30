@@ -1,13 +1,36 @@
-# Connection settings for every Step 1 node. Access is SSM only: there is no
-# SSH listener and no key pair, so the transport is the amazon.aws.aws_ssm
-# connection plugin, which needs the S3 transfer bucket for module delivery.
-ansible_connection: amazon.aws.aws_ssm
+# Transport: SSH over SSM Session Manager.
+#
+# Ansible speaks plain SSH to the instance id; the SSH connection itself is
+# tunnelled through SSM (AWS-StartSSHSession), so port 22 stays closed in the
+# security groups and no bastion is needed. One SSM session is opened per host
+# and reused (ControlMaster/ControlPersist in ansible.cfg), which is far faster
+# than the aws_ssm connection plugin: that plugin round-trips every task through
+# SSM SendCommand and S3.
+#
+# The controller's public key is installed on every node by
+# scripts/bootstrap-ssh.sh (re-run after any fresh terraform apply).
+ansible_connection: ssh
+ansible_user: ubuntu
+ansible_ssh_private_key_file: "{{ repo_root }}/.state/ansible-ssh-key"
+# ssm-ssh-proxy.py strips the AWS CLI "Starting session with SessionId" banner
+# from the stream. KexAlgorithms is pinned to curve25519-sha256 because the
+# default post-quantum mlkem768x25519-sha256 KEX reply gets corrupted through
+# the SSM port session ("Bad packet length ... message authentication code
+# incorrect").
+ansible_ssh_common_args: >-
+  -o ProxyCommand="sh -c 'aws ssm start-session --target %h --document-name AWS-StartSSHSession --parameters portNumber=%p --region {{ aws_region }} | python3 {{ repo_root }}/scripts/ssm-ssh-proxy.py'"
+  -o KexAlgorithms=curve25519-sha256
+  -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR
 ansible_python_interpreter: /usr/bin/python3
-ansible_aws_ssm_region: "{{ aws_region }}"
-ansible_aws_ssm_bucket_name: "{{ ansible_transfer_bucket }}"
-ansible_aws_ssm_s3_addressing_style: path
 
-# SSM executes as the ssm-user account, which has passwordless sudo.
+# Fallback transport: pure SSM (no sshd, no key). Uncomment these and comment
+# the ssh block above to go back to it.
+# ansible_connection: amazon.aws.aws_ssm
+# ansible_aws_ssm_region: "{{ aws_region }}"
+# ansible_aws_ssm_bucket_name: "{{ ansible_transfer_bucket }}"
+# ansible_aws_ssm_s3_addressing_style: path
+
+# The ubuntu user has passwordless sudo.
 ansible_become: true
 ansible_become_method: sudo
 ansible_become_user: root

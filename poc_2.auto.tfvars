@@ -79,7 +79,9 @@ enable_ssm_vpc_endpoints = false
 # -----------------------------------------------------------------------------
 # Nodes
 #
-# 3 dedicated external etcd members, 3 control planes, 2 standard workers.
+# 3 dedicated external etcd members, 3 control planes, 1 standard worker.
+# (Deliberate deviation from the runbook's 2 workers: a second worker adds cost
+# without serving the lab. Gates are adapted to 4 cluster nodes.)
 # Instance types: t3.small for etcd (quorum members are tiny), t3.medium for
 # control planes and workers (2 vCPU / 4 GiB — the same vCPU as t3.small, so
 # the 16 vCPU Standard On-Demand quota is unaffected).
@@ -159,13 +161,6 @@ nodes = {
     role          = "worker"
     az_index      = 0
     private_ip    = "10.30.2.10"
-    instance_type = "t3.medium"
-    volume_gb     = 30
-  }
-  worker-2 = {
-    role          = "worker"
-    az_index      = 1
-    private_ip    = "10.30.6.10"
     instance_type = "t3.medium"
     volume_gb     = 30
   }

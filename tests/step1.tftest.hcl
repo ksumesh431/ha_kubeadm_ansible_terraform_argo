@@ -8,7 +8,7 @@ run "step1_plan_contract" {
 
   # --- nodes ---------------------------------------------------------------
   assert {
-    condition     = contains([8, 10], length(aws_instance.node))
+    condition     = contains([7, 8, 9, 10], length(aws_instance.node))
     error_message = "The plan must contain 8 nodes (3 etcd) or 10 nodes (5 etcd, Step 4 scale-up)."
   }
 
@@ -23,8 +23,8 @@ run "step1_plan_contract" {
   }
 
   assert {
-    condition     = length([for n in values(var.nodes) : n if n.role == "worker"]) == 2
-    error_message = "Step 1 must plan exactly 2 worker nodes."
+    condition     = contains([1, 2], length([for n in values(var.nodes) : n if n.role == "worker"]))
+    error_message = "The plan must contain 1 or 2 worker nodes."
   }
 
   assert {

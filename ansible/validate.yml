@@ -18,15 +18,15 @@
       register: etcd_members_raw
       changed_when: false
 
-    - name: Assert the etcd cluster is the expected three named members
+    - name: Assert the etcd cluster matches the planned membership
       ansible.builtin.assert:
         that:
-          - etcd_members_json.members | length == 3
-          - etcd_members_json.members | map(attribute='name') | sort | list == ['etcd-1', 'etcd-2', 'etcd-3']
+          - etcd_members_json.members | length == etcd_members | length
+          - etcd_members_json.members | map(attribute='name', default='') | sort | list == etcd_members | map(attribute='name') | sort | list
         fail_msg: >-
-          etcd membership is not the expected three named members:
-          {{ etcd_members_json.members | map(attribute='name') | list }}
-        success_msg: "etcd member list shows etcd-1, etcd-2, etcd-3"
+          etcd membership does not match the plan ({{ etcd_members | map(attribute='name') | sort | list }}):
+          {{ etcd_members_json.members | map(attribute='name', default='') | list }}
+        success_msg: "etcd member list matches the plan: {{ etcd_members | map(attribute='name') | sort | join(', ') }}"
       vars:
         etcd_members_json: "{{ etcd_members_raw.stdout | from_json }}"
 
@@ -103,11 +103,11 @@
     - name: Assert all five nodes are Ready
       ansible.builtin.assert:
         that:
-          - node_state.stdout_lines[0].split()[0] | int == 5
-          - node_state.stdout_lines[0].split()[1] | int == 5
-          - node_state.stdout_lines[1].split() | sort == ['cp-1', 'cp-2', 'cp-3', 'worker-1', 'worker-2']
-        fail_msg: "node readiness is not 5/5:\n{{ node_state.stdout }}"
-        success_msg: "3 control planes and 2 workers are Ready via the NLB endpoint"
+          - node_state.stdout_lines[0].split()[0] | int == 4
+          - node_state.stdout_lines[0].split()[1] | int == 4
+          - node_state.stdout_lines[1].split() | sort == ['cp-1', 'cp-2', 'cp-3', 'worker-1']
+        fail_msg: "node readiness is not 4/4:\n{{ node_state.stdout }}"
+        success_msg: "3 control planes and 1 worker are Ready via the NLB endpoint"
 
     - name: Read kube-system pod state
       ansible.builtin.shell:
@@ -177,8 +177,14 @@
             labels:
               app: poc2-conn
           spec:
+            # Second pod lands on a control plane (tolerating its taint) so the
+            # test still proves cross-node overlay connectivity with one worker.
             nodeSelector:
-              kubernetes.io/hostname: worker-2
+              kubernetes.io/hostname: cp-1
+            tolerations:
+              - key: node-role.kubernetes.io/control-plane
+                operator: Exists
+                effect: NoSchedule
             containers:
               - name: c
                 image: {{ connectivity_test_image }}
@@ -216,7 +222,7 @@
       delay: 5
       until: pod_b_ip.stdout | trim | length > 0
 
-    - name: Ping from worker-1 to worker-2 across the Cilium overlay
+    - name: Ping from worker-1 to cp-1 across the Cilium overlay
       ansible.builtin.command:
         cmd: >-
           kubectl --kubeconfig /etc/kubernetes/admin.conf exec poc2-conn-a --
@@ -233,7 +239,7 @@
           - pod_ping.rc == 0
           - "' 0% packet loss' in pod_ping.stdout"
         fail_msg: "cross-node ping failed:\n{{ pod_ping.stdout }}"
-        success_msg: "worker-1 pod reached worker-2 pod with 0% packet loss"
+        success_msg: "worker-1 pod reached cp-1 pod with 0% packet loss"
 
     - name: Remove the connectivity test pods
       ansible.builtin.command:
