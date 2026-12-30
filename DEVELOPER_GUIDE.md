@@ -462,6 +462,13 @@ Certificate lifetimes are set in `00-static.yml`: CA `+3650d`, leaves `+1825d`.
 
 ---
 
+- **`terraform destroy` fails on the Ansible transfer bucket (`BucketNotEmpty`)**:
+  versioning-suspended deletes leave one delete marker per object (1866 after a
+  few runs), and `aws s3 rb --force` does not remove versions or markers. The
+  final `terraform destroy` retries the bucket; clear it with
+  `s3.list_object_versions` + `s3.delete_objects` (boto3, 1000 per batch), then
+  re-run `terraform destroy`.
+
 ## 11. Keeping this guide current
 
 This file is part of the deliverable, not an afterthought.
