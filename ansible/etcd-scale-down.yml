@@ -34,7 +34,7 @@
         cmd: >-
           /usr/local/bin/etcdctl --endpoints={{ etcd_bootstrap_endpoints | join(',') }}
           --cacert=/etc/etcd/ca.crt --cert=/etc/etcd/admin.crt --key=/etc/etcd/admin.key
-          member remove {{ item.id }}
+          member remove {{ '%x' | format(item.ID | int) }}
       loop: "{{ (etcd_members_now.stdout | from_json).members | selectattr('name', 'defined') | selectattr('name', 'in', etcd_new_member_names) | list }}"
       loop_control:
         label: "{{ item.name }}"
