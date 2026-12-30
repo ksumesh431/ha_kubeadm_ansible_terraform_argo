@@ -372,10 +372,10 @@ the single repository.
 | Change | Steps |
 |---|---|
 | Recreate infrastructure (`terraform destroy` + `apply`) | NLB DNS and instance ids change → **re-run `scripts/render-terraform-vars.sh`**, then `validate-step1.sh` |
-| Change etcd member IPs | edit `nodes` in `poc_2.auto.tfvars`, apply, **delete `.pki/`**, re-run `etcd-pki.yml` |
+| Change etcd member IPs | change the IP scheme in `locals.tf`, apply, **delete `.pki/`**, re-run `etcd-pki.yml` |
 | Change Cilium version/values | edit `ansible/group_vars/all/00-static.yml` or `roles/cilium/templates/values.yaml.j2`, re-run `cilium.yml` |
 | Change Kubernetes version | **not automated yet** — requires a node upgrade procedure; do not just bump the pin |
-| Add an etcd member (Step 4) | add to `nodes`, apply, render vars, `etcd-pki.yml` (new member certs), `etcd.yml`, then `etcdctl member add` with the admin client |
+| Add an etcd member (Step 4) | set `etcd_count = 5`, apply, `bootstrap-ssh.sh`, render vars, `etcd-scale-up.yml` (certs, member add, start, apiserver endpoints) |
 
 Certificate lifetimes are set in `00-static.yml`: CA `+3650d`, leaves `+1825d`.
 `kubeadm certs check-expiration` does **not** cover these; rotation is manual.
@@ -477,22 +477,26 @@ This file is part of the deliverable, not an afterthought.
 
 ## 12. Step 4: etcd quorum 3 -> 5 -> fault -> 3
 
-Step 4 is three phases, each with its own validation. Terraform apply/remove of
-the two extra etcd nodes is always run by you; the rest is Ansible over SSM.
+Step 4 is three phases, each with its own validation. Node scaling is driven by
+one number: `etcd_count` in `poc_2.auto.tfvars` (3 or 5). Names, AZs and static
+IPs are derived in `locals.tf`, so `etcd_count = 5` adds `etcd-4`
+(10.30.0.11, az0) and `etcd-5` (10.30.4.11, az1), and `etcd_count = 3` removes
+them.
 
 | Phase | What happens | Playbooks |
 |---|---|---|
-| 4A scale up | add `etcd-4` (10.30.0.11, az0) and `etcd-5` (10.30.4.11, az1), issue their certs, `member add`, start with `initial-cluster-state=existing`, point kube-apiserver at five endpoints | `etcd-scale-up.yml`, `validate-step4.yml -e phase=4a` |
+| 4A scale up | `etcd_count = 5`, apply; issue certs for etcd-4/5, `member add`, start with `initial-cluster-state=existing`, point kube-apiserver at five endpoints | `etcd-scale-up.yml`, `validate-step4.yml -e phase=4a` |
 | 4B fault | stop etcd on `etcd-5` (4 of 5 remain, quorum is 3), prove API writes and Argo CD still work | `etcd-fault.yml`, `validate-step4.yml -e phase=4b` |
-| 4C scale down | stop `etcd-4`, `member remove` both extras, point kube-apiserver back at three endpoints, remove the nodes from Terraform | `etcd-scale-down.yml`, then terraform apply (you), then `validate-step4.yml -e phase=4c` |
+| 4C scale down | stop `etcd-4`, `member remove` both extras, point kube-apiserver back at three endpoints, `etcd_count = 3` and apply | `etcd-scale-down.yml`, `terraform apply`, `validate-step4.yml -e phase=4c` |
 
 ### Commands
 
 ```bash
 # --- 4A: 3 -> 5 ---
-# poc_2.auto.tfvars already contains etcd-4 and etcd-5 (added for Step 4A).
-terraform apply                              # YOU run this: 2 to add
+# set etcd_count = 5 in poc_2.auto.tfvars
+terraform apply                              # 2 to add (etcd-4, etcd-5)
 scripts/render-terraform-vars.sh
+scripts/bootstrap-ssh.sh                     # new nodes need the Ansible SSH key
 scripts/run-playbook.sh etcd-scale-up.yml
 scripts/run-playbook.sh validate-step4.yml -e phase=4a
 
@@ -502,16 +506,17 @@ scripts/run-playbook.sh validate-step4.yml -e phase=4b
 
 # --- 4C: 5 -> 3 ---
 scripts/run-playbook.sh etcd-scale-down.yml
-# then delete the etcd-4 and etcd-5 entries from `nodes` in poc_2.auto.tfvars
-terraform apply                              # YOU run this: 2 to destroy
+# set etcd_count = 3 in poc_2.auto.tfvars
+terraform apply                              # 2 to destroy (etcd-4, etcd-5)
 scripts/render-terraform-vars.sh
 scripts/run-playbook.sh validate-step4.yml -e phase=4c
 ```
 
 ### What changes in the code
 
-- `compute.tf` precondition accepts 3 or 5 etcd members; `tests/step1.tftest.hcl`
-  accepts 8 or 10 nodes.
+- `etcd_count` validation accepts 3 or 5 (and `worker_count` 1 or 2);
+  `locals.tf` derives the node map (names, AZs, static IPs) from those counts;
+  `tests/step1.tftest.hcl` accepts 7-10 nodes.
 - `etcd.service.j2` takes `etcd_initial_cluster_state` (default `new`). Bootstrap
   members always render `--initial-cluster` from the fixed
   `etcd_bootstrap_initial_cluster`, so adding members never rewrites or restarts

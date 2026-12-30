@@ -1,48 +1,4 @@
 # ------------------------------------------------------------------------------
-# Cross-variable validation that Terraform cannot express in a variable block
-# (validation blocks may only reference the variable being validated).
-# ------------------------------------------------------------------------------
-
-resource "terraform_data" "input_validation" {
-  input = {
-    az_count = var.az_count
-    nodes    = var.nodes
-  }
-
-  lifecycle {
-    precondition {
-      condition     = contains([3, 5], length([for n in values(var.nodes) : n if n.role == "etcd"]))
-      error_message = "nodes must contain 3 or 5 entries with role = etcd: Step 4 scales the external etcd quorum 3 -> 5 -> 3."
-    }
-
-    precondition {
-      condition     = length([for n in values(var.nodes) : n if n.role == "control-plane"]) == 3
-      error_message = "nodes must contain exactly 3 entries with role = control-plane."
-    }
-
-    precondition {
-      condition     = contains([1, 2], length([for n in values(var.nodes) : n if n.role == "worker"]))
-      error_message = "nodes must contain 1 or 2 entries with role = worker."
-    }
-
-    precondition {
-      condition     = alltrue([for n in values(var.nodes) : n.az_index >= 0 && n.az_index < var.az_count])
-      error_message = "Every node az_index must be >= 0 and < az_count."
-    }
-
-    precondition {
-      condition = alltrue([
-        for n in values(var.nodes) :
-        # Subnets are always /24 by construction (vpc_cidr is /16 to /20, and
-        # subnet_newbits = 24 - prefix), so comparing network addresses is exact.
-        cidrhost(local.private_subnets["${n.az_index}-${n.role}"].cidr, 0) == cidrhost("${n.private_ip}/24", 0)
-      ])
-      error_message = "Every node private_ip must fall inside the /24 subnet for its role and az_index (az_index * 4 + role index)."
-    }
-  }
-}
-
-# ------------------------------------------------------------------------------
 # Nodes
 # ------------------------------------------------------------------------------
 
@@ -51,7 +7,7 @@ data "aws_ssm_parameter" "node_ami" {
 }
 
 resource "aws_instance" "node" {
-  for_each = var.nodes
+  for_each = local.nodes
 
   ami                         = data.aws_ssm_parameter.node_ami.value
   instance_type               = each.value.instance_type

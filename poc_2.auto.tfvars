@@ -77,73 +77,32 @@ enable_ssm_vpc_endpoints = false
 
 
 # -----------------------------------------------------------------------------
-# Nodes
+# Nodes — derived from counts
 #
-# 3 dedicated external etcd members, 3 control planes, 1 standard worker.
-# (Deliberate deviation from the runbook's 2 workers: a second worker adds cost
-# without serving the lab. Gates are adapted to 4 cluster nodes.)
-# Instance types: t3.small for etcd (quorum members are tiny), t3.medium for
-# control planes and workers (2 vCPU / 4 GiB — the same vCPU as t3.small, so
-# the 16 vCPU Standard On-Demand quota is unaffected).
+# Names, AZs and static private IPs are generated in locals.tf:
+#   node i of a role -> AZ (i-1) % az_count, IP <role subnet>.10 + floor((i-1)/az_count)
+# With az_count = 3 that gives:
+#   etcd-1..3 -> 10.30.0.10 / 10.30.4.10 / 10.30.8.10   (az0/az1/az2)
+#   etcd-4    -> 10.30.0.11 (az0),  etcd-5 -> 10.30.4.11 (az1)
+#   cp-1..3   -> 10.30.1.10 / 10.30.5.10 / 10.30.9.10
+#   worker-N  -> 10.30.2.10 (az0), 10.30.6.10 (az1)
 #
-# Total: 8 nodes x 2 vCPU = 16 vCPU. The ap-southeast-2 Standard On-Demand
-# quota is 24 vCPU, so the 16 vCPU baseline fits and Step 4 (20 vCPU with
-# 5 etcd + 3 cp + 2 workers) fits as well.
+# Step 4 scale-up 3 -> 5 is literally `etcd_count = 5` (adds etcd-4/etcd-5);
+# scale-down 5 -> 3 is `etcd_count = 3` (removes them).
 #
-# Static private IPs are .10 in each role subnet. They are the addresses Step 2
-# bakes into the etcd certificates and the kubeadm configuration.
+# 1 worker (not the runbook's 2) is a deliberate cost deviation; gates are
+# adapted to 4 cluster nodes. Instance types: t3.small for etcd, t3.medium for
+# control planes and workers. Quota: ap-southeast-2 Standard On-Demand is
+# 24 vCPU; 3 etcd = 14 vCPU, 5 etcd = 18 vCPU.
 # -----------------------------------------------------------------------------
 
-nodes = {
-  etcd-1 = {
-    role          = "etcd"
-    az_index      = 0
-    private_ip    = "10.30.0.10"
-    instance_type = "t3.small"
-    volume_gb     = 20
-  }
-  etcd-2 = {
-    role          = "etcd"
-    az_index      = 1
-    private_ip    = "10.30.4.10"
-    instance_type = "t3.small"
-    volume_gb     = 20
-  }
-  etcd-3 = {
-    role          = "etcd"
-    az_index      = 2
-    private_ip    = "10.30.8.10"
-    instance_type = "t3.small"
-    volume_gb     = 20
-  }
+etcd_count          = 3
+control_plane_count = 3
+worker_count        = 1
 
-  cp-1 = {
-    role          = "control-plane"
-    az_index      = 0
-    private_ip    = "10.30.1.10"
-    instance_type = "t3.medium"
-    volume_gb     = 30
-  }
-  cp-2 = {
-    role          = "control-plane"
-    az_index      = 1
-    private_ip    = "10.30.5.10"
-    instance_type = "t3.medium"
-    volume_gb     = 30
-  }
-  cp-3 = {
-    role          = "control-plane"
-    az_index      = 2
-    private_ip    = "10.30.9.10"
-    instance_type = "t3.medium"
-    volume_gb     = 30
-  }
-
-  worker-1 = {
-    role          = "worker"
-    az_index      = 0
-    private_ip    = "10.30.2.10"
-    instance_type = "t3.medium"
-    volume_gb     = 30
-  }
-}
+etcd_instance_type          = "t3.small"
+etcd_volume_gb              = 20
+control_plane_instance_type = "t3.medium"
+control_plane_volume_gb     = 30
+worker_instance_type        = "t3.medium"
+worker_volume_gb            = 30

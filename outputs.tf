@@ -61,14 +61,14 @@ output "kubernetes_api_endpoint" {
 output "etcd_endpoints" {
   description = "etcd client URLs for the three external members. Step 2 uses these in the kubeadm ExternalEtcd configuration."
   value = [
-    for k, n in var.nodes : "https://${n.private_ip}:2379" if n.role == "etcd"
+    for k, n in local.nodes : "https://${n.private_ip}:2379" if n.role == "etcd"
   ]
 }
 
 output "nodes" {
   description = "Every node keyed by hostname, with role, private IP, instance id and subnet id."
   value = {
-    for k, n in var.nodes : k => {
+    for k, n in local.nodes : k => {
       role        = n.role
       private_ip  = n.private_ip
       instance_id = aws_instance.node[k].id
@@ -79,17 +79,17 @@ output "nodes" {
 
 output "control_plane_private_ips" {
   description = "Private IPs of the three control-plane nodes, in map order."
-  value       = [for k, n in var.nodes : n.private_ip if n.role == "control-plane"]
+  value       = [for k, n in local.nodes : n.private_ip if n.role == "control-plane"]
 }
 
 output "etcd_private_ips" {
   description = "Private IPs of the three etcd nodes, in map order."
-  value       = [for k, n in var.nodes : n.private_ip if n.role == "etcd"]
+  value       = [for k, n in local.nodes : n.private_ip if n.role == "etcd"]
 }
 
 output "worker_private_ips" {
   description = "Private IPs of the two worker nodes, in map order."
-  value       = [for k, n in var.nodes : n.private_ip if n.role == "worker"]
+  value       = [for k, n in local.nodes : n.private_ip if n.role == "worker"]
 }
 
 output "ansible_transfer_bucket" {

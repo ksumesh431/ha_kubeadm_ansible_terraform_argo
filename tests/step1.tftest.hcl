@@ -13,17 +13,17 @@ run "step1_plan_contract" {
   }
 
   assert {
-    condition     = contains([3, 5], length([for n in values(var.nodes) : n if n.role == "etcd"]))
+    condition     = contains([3, 5], length([for k in keys(aws_instance.node) : k if startswith(k, "etcd-")]))
     error_message = "There must be 3 or 5 etcd nodes."
   }
 
   assert {
-    condition     = length([for n in values(var.nodes) : n if n.role == "control-plane"]) == 3
+    condition     = length([for k in keys(aws_instance.node) : k if startswith(k, "cp-")]) == 3
     error_message = "Step 1 must plan exactly 3 control-plane nodes."
   }
 
   assert {
-    condition     = contains([1, 2], length([for n in values(var.nodes) : n if n.role == "worker"]))
+    condition     = contains([1, 2], length([for k in keys(aws_instance.node) : k if startswith(k, "worker-")]))
     error_message = "The plan must contain 1 or 2 worker nodes."
   }
 

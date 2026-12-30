@@ -53,8 +53,53 @@ locals {
     worker        = { "node-role.kubernetes.io/worker" = "true" }
   }
 
+  # ---------------------------------------------------------------------------
+  # Node plan, derived from counts.
+  #
+  # Node i (1-based) of a role sits in AZ (i-1) % az_count and gets the static
+  # private IP <role subnet>.10 + floor((i-1)/az_count). Names: etcd-N, cp-N,
+  # worker-N. Keys are stable for for_each, so scaling etcd_count 3 -> 5 adds
+  # etcd-4 and etcd-5 without touching the existing nodes.
+  # ---------------------------------------------------------------------------
+  role_specs = {
+    etcd = {
+      prefix        = "etcd"
+      role          = "etcd"
+      count         = var.etcd_count
+      instance_type = var.etcd_instance_type
+      volume_gb     = var.etcd_volume_gb
+    }
+    cp = {
+      prefix        = "cp"
+      role          = "control-plane"
+      count         = var.control_plane_count
+      instance_type = var.control_plane_instance_type
+      volume_gb     = var.control_plane_volume_gb
+    }
+    worker = {
+      prefix        = "worker"
+      role          = "worker"
+      count         = var.worker_count
+      instance_type = var.worker_instance_type
+      volume_gb     = var.worker_volume_gb
+    }
+  }
+
+  nodes = merge([
+    for key, spec in local.role_specs : {
+      for i in range(spec.count) :
+      "${spec.prefix}-${i + 1}" => {
+        role          = spec.role
+        az_index      = i % var.az_count
+        private_ip    = cidrhost(local.private_subnets["${i % var.az_count}-${spec.role}"].cidr, 10 + floor(i / var.az_count))
+        instance_type = spec.instance_type
+        volume_gb     = spec.volume_gb
+      }
+    }
+  ]...)
+
   # Control-plane nodes are the NLB targets.
-  control_plane_nodes = { for k, n in var.nodes : k => n if n.role == "control-plane" }
+  control_plane_nodes = { for k, n in local.nodes : k => n if n.role == "control-plane" }
 
   # ---------------------------------------------------------------------------
   # Security group rules

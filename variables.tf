@@ -99,51 +99,102 @@ variable "enable_ssm_vpc_endpoints" {
 
 # ------------------------------------------------------------------------------
 # Nodes
+#
+# Nodes are derived from counts in locals.tf: etcd-1..N, cp-1..N, worker-1..N.
+# Node i of a role sits in AZ (i-1) % az_count and gets the static private IP
+# <role subnet>.10 + floor((i-1)/az_count). With az_count = 3:
+#   etcd-1..3 -> 10.30.0.10 / 10.30.4.10 / 10.30.8.10 (az0/1/2)
+#   etcd-4    -> 10.30.0.11 (az0)     etcd-5 -> 10.30.4.11 (az1)
+# Scaling the quorum is therefore just changing etcd_count.
 # ------------------------------------------------------------------------------
 
-variable "nodes" {
-  description = "Every EC2 node in the initial cluster, keyed by hostname. Step 1 requires exactly 3 etcd, 3 control-plane and 2 worker entries with static private IPs."
-  type = map(object({
-    role          = string
-    az_index      = number
-    private_ip    = string
-    instance_type = string
-    volume_gb     = number
-  }))
+variable "etcd_count" {
+  description = "Number of dedicated external etcd members. 3 or 5 (odd quorum). 3 -> 5 adds etcd-4 (10.30.0.11, az0) and etcd-5 (10.30.4.11, az1); 5 -> 3 removes them."
+  type        = number
 
   validation {
-    condition     = alltrue([for _, n in var.nodes : contains(["etcd", "control-plane", "worker"], n.role)])
-    error_message = "Every node role must be etcd, control-plane or worker."
+    condition     = contains([3, 5], var.etcd_count)
+    error_message = "etcd_count must be 3 or 5."
   }
+}
+
+variable "control_plane_count" {
+  description = "Number of control-plane nodes. Fixed at 3 (all three are NLB targets)."
+  type        = number
 
   validation {
-    condition     = alltrue([for k, _ in var.nodes : can(regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", k))])
-    error_message = "Node keys are hostnames and must be 1-63 characters of lowercase letters, digits and hyphens."
+    condition     = var.control_plane_count == 3
+    error_message = "control_plane_count must be 3."
   }
+}
+
+variable "worker_count" {
+  description = "Number of standard worker nodes: 1 or 2."
+  type        = number
 
   validation {
-    condition     = length(distinct([for _, n in var.nodes : n.private_ip])) == length(var.nodes)
-    error_message = "Node private_ip values must be unique."
+    condition     = contains([1, 2], var.worker_count)
+    error_message = "worker_count must be 1 or 2."
   }
+}
+
+variable "etcd_instance_type" {
+  description = "Instance type for the etcd members (for example t3.small)."
+  type        = string
 
   validation {
-    condition     = alltrue([for _, n in var.nodes : can(cidrhost("${n.private_ip}/32", 0))])
-    error_message = "Every node private_ip must be a valid IPv4 address."
+    condition     = can(regex("^[a-z][a-z0-9]*\\.[a-z0-9]+$", var.etcd_instance_type))
+    error_message = "etcd_instance_type must look like t3.small or m6i.large."
   }
+}
+
+variable "etcd_volume_gb" {
+  description = "Root volume size in GB for each etcd member (20-100)."
+  type        = number
 
   validation {
-    condition     = alltrue([for _, n in var.nodes : n.volume_gb >= 20 && n.volume_gb <= 100])
-    error_message = "Node volume_gb must be between 20 and 100."
+    condition     = var.etcd_volume_gb >= 20 && var.etcd_volume_gb <= 100
+    error_message = "etcd_volume_gb must be between 20 and 100."
   }
+}
+
+variable "control_plane_instance_type" {
+  description = "Instance type for the control-plane nodes (for example t3.medium)."
+  type        = string
 
   validation {
-    condition     = alltrue([for _, n in var.nodes : can(regex("^[a-z][a-z0-9]*\\.[a-z0-9]+$", n.instance_type))])
-    error_message = "Every node instance_type must look like t3.small or m6i.large."
+    condition     = can(regex("^[a-z][a-z0-9]*\\.[a-z0-9]+$", var.control_plane_instance_type))
+    error_message = "control_plane_instance_type must look like t3.medium or m6i.large."
   }
+}
+
+variable "control_plane_volume_gb" {
+  description = "Root volume size in GB for each control-plane node (20-100)."
+  type        = number
 
   validation {
-    condition     = length(var.nodes) > 0
-    error_message = "nodes must contain at least one entry."
+    condition     = var.control_plane_volume_gb >= 20 && var.control_plane_volume_gb <= 100
+    error_message = "control_plane_volume_gb must be between 20 and 100."
+  }
+}
+
+variable "worker_instance_type" {
+  description = "Instance type for the worker nodes (for example t3.medium)."
+  type        = string
+
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9]*\\.[a-z0-9]+$", var.worker_instance_type))
+    error_message = "worker_instance_type must look like t3.medium or m6i.large."
+  }
+}
+
+variable "worker_volume_gb" {
+  description = "Root volume size in GB for each worker node (20-100)."
+  type        = number
+
+  validation {
+    condition     = var.worker_volume_gb >= 20 && var.worker_volume_gb <= 100
+    error_message = "worker_volume_gb must be between 20 and 100."
   }
 }
 
