@@ -541,6 +541,8 @@ scripts/run-playbook.sh validate-step4.yml -e phase=4c
   - 4C: back to etcd-1/2/3, 3 healthy endpoints, kube-apiserver on 3 endpoints,
     4/4 nodes Ready, API write OK, Argo CD `Synced`/`Healthy`, 3/3 NLB targets.
   - `etcdctl member remove` takes the member ID in **hex** (`'%x' | format(ID)`).
+  - The count-based model (`etcd_count` 3 -> 5 -> 3) was exercised end to end on
+    2026-12-30: 4A and 4C gates both pass with no manual node edits.
 
 ### Gotchas
 
