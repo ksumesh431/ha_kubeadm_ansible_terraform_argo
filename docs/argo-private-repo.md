@@ -29,7 +29,7 @@ the public key in `.state/argocd-deploy-key.pub`.
 
 ```bash
 aws ssm put-parameter \
-  --region ap-southeast-2 \
+  --region ap-south-1 \
   --name /poc2/argocd/deploy-key \
   --type SecureString \
   --value "$(cat .state/argocd-deploy-key)" \

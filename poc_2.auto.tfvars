@@ -15,10 +15,13 @@
 # General
 # -----------------------------------------------------------------------------
 
-# Only these regions are permitted by the organization's Control Tower
-# region-restriction control. ap-southeast-2 is where the G/VT GPU quota for
-# Step 5 is already approved.
-aws_region = "ap-southeast-2"
+# Only ap-south-1 and ap-southeast-2 are permitted by the organization's
+# Control Tower region-restriction control (us-east-1 is explicitly denied).
+# Deployment region is ap-south-1 (Mumbai).
+#
+# Note for Step 5: G/VT (GPU) quota in ap-south-1 is currently 0 and must be
+# requested separately before GPU nodes can be added.
+aws_region = "ap-south-1"
 
 # Short prefix for resource names. NLB and target group names are capped at 32
 # characters, so keep this short.
@@ -83,9 +86,9 @@ enable_ssm_vpc_endpoints = false
 # control planes and workers (2 vCPU / 4 GiB — the same vCPU as t3.small, so
 # the 16 vCPU Standard On-Demand quota is unaffected).
 #
-# Total: 8 nodes x 2 vCPU = 16 vCPU = the full account quota in ap-southeast-2.
-# Step 4 needs 20 vCPU (5 etcd + 3 cp + 2 workers), so a quota increase to at
-# least 24 vCPU must be approved before Step 4.
+# Total: 8 nodes x 2 vCPU = 16 vCPU. The ap-south-1 Standard On-Demand quota
+# was raised to 24 vCPU, so the 16 vCPU baseline fits and Step 4 (20 vCPU with
+# 5 etcd + 3 cp + 2 workers) fits as well.
 #
 # Static private IPs are .10 in each role subnet. They are the addresses Step 2
 # bakes into the etcd certificates and the kubeadm configuration.
@@ -110,24 +113,6 @@ nodes = {
     role          = "etcd"
     az_index      = 2
     private_ip    = "10.30.8.10"
-    instance_type = "t3.small"
-    volume_gb     = 20
-  }
-
-  # Step 4 scale-up (3 -> 5 quorum). Remove these two entries for the 5 -> 3
-  # scale-down. They add 4 vCPU: 20 total, so the Standard On-Demand quota must
-  # be at least 20 before apply will succeed.
-  etcd-4 = {
-    role          = "etcd"
-    az_index      = 0
-    private_ip    = "10.30.0.11"
-    instance_type = "t3.small"
-    volume_gb     = 20
-  }
-  etcd-5 = {
-    role          = "etcd"
-    az_index      = 1
-    private_ip    = "10.30.4.11"
     instance_type = "t3.small"
     volume_gb     = 20
   }

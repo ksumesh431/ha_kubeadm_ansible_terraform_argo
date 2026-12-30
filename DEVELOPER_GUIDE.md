@@ -229,7 +229,7 @@ reports that as `INFO`, not a failure.
 **Shell on a node:**
 
 ```bash
-aws ssm start-session --target <instance-id> --region ap-southeast-2
+aws ssm start-session --target <instance-id> --region ap-south-1
 ```
 
 **kubectl on the nodes.** Only the control planes carry an admin credential:
@@ -252,7 +252,7 @@ control-plane node, then use a kubeconfig whose server is `https://127.0.0.1:644
 (`127.0.0.1` is in the apiserver certSANs):
 
 ```bash
-aws ssm start-session --target <cp-instance-id> --region ap-southeast-2 \
+aws ssm start-session --target <cp-instance-id> --region ap-south-1 \
   --document-name AWS-StartPortForwardingSessionToRemoteHost \
   --parameters '{"host":["127.0.0.1"],"portNumber":["6443"],"localPortNumber":["6443"]}'
 ```
@@ -317,7 +317,7 @@ kubectl -n argocd port-forward svc/argocd-server 8443:443
 2. On this laptop:
 
 ```bash
-aws ssm start-session --target <cp-instance-id> --region ap-southeast-2 \
+aws ssm start-session --target <cp-instance-id> --region ap-south-1 \
   --document-name AWS-StartPortForwardingSessionToRemoteHost \
   --parameters '{"host":["127.0.0.1"],"portNumber":["8443"],"localPortNumber":["8443"]}'
 ```
@@ -414,7 +414,7 @@ Certificate lifetimes are set in `00-static.yml`: CA `+3650d`, leaves `+1825d`.
   live at `ansible/` root, not in a `playbooks/` subdirectory.
 - **SSM is slow.** Prefer few, coarse tasks; `forks` is set to 8.
 - **vCPU quota is exactly consumed** (8 × 2 vCPU = 16). Any other instance in
-  `ap-southeast-2` makes `apply` fail. Step 4 needs 20 vCPU and a quota increase.
+  `ap-south-1` makes `apply` fail. Step 4 needs 20 vCPU and the quota has been raised to 24.
 
 ---
 
@@ -487,7 +487,7 @@ scripts/run-playbook.sh validate-step4.yml -e phase=4c
 ### Gotchas
 
 - **vCPU quota**: adding the two `t3.small` nodes takes the account from 16 to
-  20 vCPU. The Standard On-Demand quota (`L-1216C47A`, `ap-southeast-2`) must be
+  20 vCPU. The Standard On-Demand quota (`L-1216C47A`, `ap-south-1`) must be
   raised to at least 20 before `terraform apply` can succeed.
 - **Host names in playbooks are inventory names** (`poc2-etcd-1`, `poc2-etcd-5`),
   not Terraform keys (`etcd-1`, `etcd-5`).

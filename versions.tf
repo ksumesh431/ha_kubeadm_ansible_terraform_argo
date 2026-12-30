@@ -2,6 +2,9 @@ terraform {
   required_version = ">= 1.11.0"
 
   backend "s3" {
+    # Backend region is where the state bucket lives (pre-created, shared with
+    # poc_1), not the deployment region. Resources are created in var.aws_region
+    # (ap-south-1); a cross-region backend is normal for Terraform.
     bucket = "tf-statefile-bucket-29111999-new"
     key    = "poc_2/terraform.tfstate"
     region = "ap-southeast-2"
