@@ -13,10 +13,10 @@ This guide is the operational companion to:
 
 **Status (verified 2026-12-30):** Steps 1-3 complete and validated on a live
 build (Kubernetes 1.36.8, external etcd 3.7.4, Cilium 1.20.5 with kube-proxy
-replacement, Argo CD 10.20.9 syncing `poc2-demo` from GitHub). Step 4A
-(etcd 3 -> 5) is done and its gate passes: 5 etcd members, kube-apiserver on 5
-endpoints, 3 control planes + 1 worker. Step 4B (fault injection) and 4C
-(5 -> 3) are next. Step 5 is not started.
+replacement, Argo CD 10.20.9 syncing `poc2-demo` from GitHub). Step 4 is
+complete: 4A (etcd 3 -> 5), 4B (etcd-5 stopped, quorum held with 4 of 5) and 4C
+(5 -> 3, etcd-4/5 removed) all passed their gates. Current topology: 3 etcd,
+3 control planes, 1 worker. Step 5 is not started.
 
 ---
 
@@ -528,8 +528,14 @@ scripts/run-playbook.sh validate-step4.yml -e phase=4c
   `/etc/kubernetes/manifests/kube-apiserver.yaml`, waits for local `/readyz`, and
   (on the first control plane) updates the ConfigMap with a single `kubectl patch`
   argv (JSON built on the controller; no shell/heredoc on the node).
-- **4A is done (2026-12-30)**: 5 etcd members, kube-apiserver on 5 endpoints,
-  `validate-step4.yml -e phase=4a` passes.
+- **Step 4 is complete (2026-12-30).** Gate evidence:
+  - 4A: 5 etcd members, single leader, 5 healthy endpoints, kube-apiserver on
+    5 endpoints, API write OK, Argo CD `Synced`/`Healthy`, 3/3 NLB targets.
+  - 4B: etcd-5 stopped, 4 of 5 endpoints healthy, leader elected, API write OK,
+    Argo CD `Synced`/`Healthy`, 3/3 NLB targets.
+  - 4C: back to etcd-1/2/3, 3 healthy endpoints, kube-apiserver on 3 endpoints,
+    4/4 nodes Ready, API write OK, Argo CD `Synced`/`Healthy`, 3/3 NLB targets.
+  - `etcdctl member remove` takes the member ID in **hex** (`'%x' | format(ID)`).
 
 ### Gotchas
 
@@ -557,8 +563,6 @@ scripts/run-playbook.sh validate-step4.yml -e phase=4c
   available and 5/5 pods Running, Application `poc2-demo` `Synced`/`Healthy` with
   0 comparison errors from commit `169002e`, 2/2 demo pods Running on `worker-*`,
   2 Service endpoints, no repo-server auth/TLS errors.
-- **Step 4**: 4A done (5 etcd members, kube-apiserver on 5 endpoints, gate green).
-  Next: 4B (`etcd-fault.yml`, then `validate-step4.yml -e phase=4b`) and 4C
-  (`etcd-scale-down.yml`, remove etcd-4/5 from `nodes`, `terraform apply`,
-  `validate-step4.yml -e phase=4c`).
+- **Step 4**: done (2026-12-30) — 4A, 4B and 4C gates all passed; topology back
+  at 3 etcd / 3 control planes / 1 worker.
 - **Step 5**: GPU worker plus the `cloud-native-ai-lab` adaptations.
