@@ -17,11 +17,9 @@
 
 # Only ap-south-1 and ap-southeast-2 are permitted by the organization's
 # Control Tower region-restriction control (us-east-1 is explicitly denied).
-# Deployment region is ap-south-1 (Mumbai).
-#
-# Note for Step 5: G/VT (GPU) quota in ap-south-1 is currently 0 and must be
-# requested separately before GPU nodes can be added.
-aws_region = "ap-south-1"
+# Deployment region is ap-southeast-2 (Sydney): the Standard On-Demand vCPU
+# quota was raised to 24 and the G/VT GPU quota (8 vCPU) for Step 5 is approved.
+aws_region = "ap-southeast-2"
 
 # Short prefix for resource names. NLB and target group names are capped at 32
 # characters, so keep this short.
@@ -86,8 +84,8 @@ enable_ssm_vpc_endpoints = false
 # control planes and workers (2 vCPU / 4 GiB — the same vCPU as t3.small, so
 # the 16 vCPU Standard On-Demand quota is unaffected).
 #
-# Total: 8 nodes x 2 vCPU = 16 vCPU. The ap-south-1 Standard On-Demand quota
-# was raised to 24 vCPU, so the 16 vCPU baseline fits and Step 4 (20 vCPU with
+# Total: 8 nodes x 2 vCPU = 16 vCPU. The ap-southeast-2 Standard On-Demand
+# quota is 24 vCPU, so the 16 vCPU baseline fits and Step 4 (20 vCPU with
 # 5 etcd + 3 cp + 2 workers) fits as well.
 #
 # Static private IPs are .10 in each role subnet. They are the addresses Step 2
