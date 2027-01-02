@@ -363,19 +363,23 @@ aws ssm start-session --target <instance-id> --region ap-southeast-2
 ```
 
 **kubectl on the nodes.** Only the control planes carry an admin credential:
-`/root/.kube/config` is installed on every control plane, and
-`/etc/kubernetes/admin.conf` is the source file. Workers have **no** admin kubeconfig by design — their only
-kubeconfig is `/etc/kubernetes/kubelet.conf`, which authenticates as
-`system:node:<name>` and cannot list cluster resources.
+`/root/.kube/config` is installed on every control plane from
+`/etc/kubernetes/admin.conf`, then its server is rewritten to
+`https://127.0.0.1:6443` (in both `control_plane_init` and `control_plane_join`;
+the cluster entry is `{{ cluster_name }}` = `poc-2-k8s`, not `kubernetes`),
+so plain `kubectl` works as root on any control plane. `admin.conf` itself keeps
+the NLB DNS server; when using it directly on a node add
+`--server=https://127.0.0.1:6443`. Workers have **no** admin kubeconfig by
+design — their only kubeconfig is `/etc/kubernetes/kubelet.conf`, which
+authenticates as `system:node:<name>` and cannot list cluster resources.
 
 Running `kubectl` as root without a config falls back to the legacy endpoint
 `http://localhost:8080` and fails with `connection refused`. That is expected.
 Use one of:
 
 ```bash
-# Node-local access must bypass the NLB (NLB self-hairpin, see section 10):
+kubectl get all -A                                              # as root on any control plane
 kubectl --kubeconfig /etc/kubernetes/admin.conf --server=https://127.0.0.1:6443 get all -A
-kubectl --server=https://127.0.0.1:6443 get all -A   # as root (uses /root/.kube/config)
 ```
 
 **kubectl from this laptop** (the NLB is internal-only). Forward 6443 from a
@@ -529,6 +533,10 @@ Certificate lifetimes are set in `00-static.yml`: CA `+3650d`, leaves `+1825d`.
   3 CPs a local call can still hash to itself. Therefore:
   - node-local `kubectl` uses `--server=https://127.0.0.1:6443` and Helm uses
     `--kube-apiserver https://127.0.0.1:6443` (127.0.0.1 is in certSANs);
+    `/root/.kube/config` on every control plane is rewritten to
+    `https://127.0.0.1:6443` by `control_plane_init`/`control_plane_join` so
+    plain root `kubectl` works (works the same for 1 or 3 CPs; `admin.conf`
+    stays on the NLB);
   - `wait_for_api` polls the **local** endpoint at the end of
     `control_plane_init` and before Cilium/Argo CD Helm runs;
   - `control-plane.yml` waits for **all** NLB targets to report `healthy` via

@@ -93,6 +93,18 @@
     remote_src: true
     mode: "0600"
 
+- name: Point the root kubeconfig at the local API server
+  ansible.builtin.command:
+    argv:
+      - kubectl
+      - config
+      - set-cluster
+      - "{{ cluster_name }}"
+      - --server=https://127.0.0.1:6443
+      - --kubeconfig
+      - /root/.kube/config
+  changed_when: false
+
 - name: Compute the cluster CA hash used by join discovery
   ansible.builtin.shell:
     cmd: |
@@ -117,7 +129,7 @@
     mode: "0644"
   delegate_to: localhost
 
-- name: Wait until the API is reachable through the NLB endpoint
+- name: Wait until the local API is reachable
   ansible.builtin.include_role:
     name: wait_for_api
 
