@@ -132,7 +132,7 @@
       ansible.builtin.shell:
         cmd: |
           set -o pipefail
-          kubectl --kubeconfig /etc/kubernetes/admin.conf get nodes -o json | python3 -c '
+          kubectl --kubeconfig /etc/kubernetes/admin.conf --server=https://127.0.0.1:6443 get nodes -o json | python3 -c '
           import json, sys
           items = json.load(sys.stdin)["items"]
           ready = [n for n in items if any(c["type"] == "Ready" and c["status"] == "True" for c in n["status"]["conditions"])]
@@ -157,7 +157,7 @@
         executable: /bin/bash
         cmd: |
           set -euo pipefail
-          KC="--kubeconfig /etc/kubernetes/admin.conf"
+          KC="--kubeconfig /etc/kubernetes/admin.conf --server=https://127.0.0.1:6443"
           kubectl $KC -n default create configmap poc2-step4-write-test \
             --from-literal=phase={{ step4_phase }} --dry-run=client -o yaml | kubectl $KC apply -f -
           kubectl $KC -n default get configmap poc2-step4-write-test -o jsonpath='{.data.phase}{"\n"}'
@@ -179,7 +179,7 @@
       ansible.builtin.shell:
         cmd: |
           set -o pipefail
-          kubectl --kubeconfig /etc/kubernetes/admin.conf -n argocd get application poc2-demo -o json | python3 -c '
+          kubectl --kubeconfig /etc/kubernetes/admin.conf --server=https://127.0.0.1:6443 -n argocd get application poc2-demo -o json | python3 -c '
           import json, sys
           a = json.load(sys.stdin)
           st = a.get("status", {})
@@ -200,6 +200,26 @@
           - argo_app.rc == 0
         fail_msg: "Application poc2-demo is not Synced/Healthy: {{ argo_app.stdout }}"
         success_msg: "Argo CD Application poc2-demo: {{ argo_app.stdout | trim }}"
+
+- name: Validate the API through the NLB from the workers
+  hosts: workers
+  gather_facts: false
+  tasks:
+    - name: Request /readyz through the NLB endpoint
+      ansible.builtin.command:
+        cmd: >-
+          curl -sk --max-time 10 https://{{ nlb_dns_name }}:6443/readyz
+      register: nlb_readyz
+      until: nlb_readyz.rc == 0 and (nlb_readyz.stdout | trim) == 'ok'
+      retries: 12
+      delay: 5
+      changed_when: false
+
+    - name: Assert the worker can reach the API through the NLB endpoint
+      ansible.builtin.assert:
+        that:
+          - (nlb_readyz.stdout | trim) == 'ok'
+        success_msg: "{{ inventory_hostname }} reached the API through the NLB endpoint"
 
 - name: Validate the NLB targets from the controller
   hosts: localhost

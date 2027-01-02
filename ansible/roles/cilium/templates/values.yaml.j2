@@ -7,7 +7,11 @@ cluster:
   name: {{ cluster_name }}
 
 kubeProxyReplacement: "true"
-k8sServiceHost: {{ nlb_dns_name }}
+# Node-local agents on a control plane that is also an NLB target cannot use
+# the NLB DNS name (self-hairpin, see DEVELOPER_GUIDE.md section 10). With a
+# single control plane point Cilium straight at its private IP (in certSANs);
+# with 3 control planes keep the NLB DNS name for HA.
+k8sServiceHost: {{ control_plane_private_ips[0] if (control_plane_private_ips | length) == 1 else nlb_dns_name }}
 k8sServicePort: "6443"
 
 ipam:

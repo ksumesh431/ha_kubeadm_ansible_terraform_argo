@@ -35,6 +35,7 @@
       --namespace {{ argocd_namespace }} --create-namespace
       --values /etc/poc2/argocd-values.yaml
       --kubeconfig /etc/kubernetes/admin.conf
+      --kube-apiserver https://127.0.0.1:6443
       --wait=watcher --timeout 15m --rollback-on-failure
   register: argocd_install
   changed_when: true
@@ -51,7 +52,8 @@
 - name: Register the project and application
   ansible.builtin.command:
     cmd: >-
-      kubectl --kubeconfig /etc/kubernetes/admin.conf apply
+      kubectl --kubeconfig /etc/kubernetes/admin.conf
+      --server=https://127.0.0.1:6443 apply
       -f /etc/poc2/argocd-project.yaml
       -f /etc/poc2/argocd-application.yaml
   register: argocd_apply
@@ -62,5 +64,5 @@
   ansible.builtin.debug:
     msg: >-
       Argo CD is installed in namespace {{ argocd_namespace }}. Reach it with
-      `kubectl -n {{ argocd_namespace }} port-forward svc/argocd-server 8443:443`
+      `kubectl --kubeconfig /etc/kubernetes/admin.conf --server=https://127.0.0.1:6443 -n {{ argocd_namespace }} port-forward svc/argocd-server 8443:443`
       on this node plus an SSM port-forward from the controller.

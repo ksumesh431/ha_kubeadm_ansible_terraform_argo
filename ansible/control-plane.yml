@@ -10,3 +10,22 @@
   gather_facts: true
   roles:
     - control_plane_join
+
+- name: Wait for the NLB API targets to become healthy
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Poll target health from the controller
+      ansible.builtin.command:
+        cmd: >-
+          aws elbv2 describe-target-health --region {{ aws_region }}
+          --target-group-arn {{ target_group_arn }}
+          --query "TargetHealthDescriptions[].TargetHealth.State" --output text
+      register: nlb_target_health
+      until:
+        - (nlb_target_health.stdout.split() | length) == (control_plane_private_ips | length)
+        - (nlb_target_health.stdout.split() | unique) == ['healthy']
+      retries: 30
+      delay: 5
+      changed_when: false

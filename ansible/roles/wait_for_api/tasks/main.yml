@@ -1,0 +1,23 @@
+---
+# Wait until kube-apiserver is reachable on the local node.
+#
+# Node-local tooling must NOT use the NLB endpoint: when the control plane is
+# also the only NLB target and preserve_client_ip is enabled, a connection from
+# cp-1 to the NLB is forwarded back to cp-1 with src=dst=cp-1's IP. The kernel
+# replies on loopback, bypassing the NLB, and the client socket rejects the
+# reply -> dial tcp <nlb-ip>:6443: i/o timeout. Workers are not targets, so the
+# NLB path works for them; control-plane.yml waits for target health from the
+# controller via the AWS API and validate.yml checks /readyz through the NLB
+# from the workers.
+
+- name: Wait for the local Kubernetes API to be ready
+  ansible.builtin.command:
+    cmd: >-
+      kubectl --kubeconfig /etc/kubernetes/admin.conf
+      --server=https://127.0.0.1:6443 --request-timeout=5s
+      get --raw=/readyz
+  register: local_api_readyz
+  until: local_api_readyz.rc == 0 and (local_api_readyz.stdout | trim) == 'ok'
+  retries: 36
+  delay: 5
+  changed_when: false

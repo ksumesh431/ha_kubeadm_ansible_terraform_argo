@@ -28,6 +28,7 @@
       --namespace {{ cilium_namespace }} --create-namespace
       --values /etc/poc2/cilium-values.yaml
       --kubeconfig /etc/kubernetes/admin.conf
+      --kube-apiserver https://127.0.0.1:6443
       --wait=watcher --timeout 10m --rollback-on-failure
   register: cilium_install
   changed_when: true
@@ -37,6 +38,7 @@
     cmd: >-
       helm status {{ cilium_release_name }} --namespace {{ cilium_namespace }}
       --kubeconfig /etc/kubernetes/admin.conf
+      --kube-apiserver https://127.0.0.1:6443
   register: cilium_status
   changed_when: false
   failed_when: false

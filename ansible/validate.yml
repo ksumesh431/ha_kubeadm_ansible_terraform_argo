@@ -81,11 +81,11 @@
   hosts: control_plane[0]
   gather_facts: false
   tasks:
-    - name: Read node readiness through the NLB endpoint
+    - name: Read node readiness via the local API endpoint
       ansible.builtin.shell:
         cmd: |
           set -o pipefail
-          kubectl --kubeconfig /etc/kubernetes/admin.conf get nodes -o json | python3 -c '
+          kubectl --kubeconfig /etc/kubernetes/admin.conf --server=https://127.0.0.1:6443 get nodes -o json | python3 -c '
           import json, sys
           data = json.load(sys.stdin)
           ready = [n["metadata"]["name"] for n in data["items"]
@@ -107,13 +107,13 @@
           - (node_state.stdout_lines[0].split()[1] | int) == (control_plane_count | int) + (worker_count | int)
           - (node_state.stdout_lines[1].split() | sort) == (nodes | dict2items | rejectattr('value.role', 'equalto', 'etcd') | map(attribute='key') | sort)
         fail_msg: "node readiness is not {{ control_plane_count + worker_count }}/{{ control_plane_count + worker_count }}:\n{{ node_state.stdout }}"
-        success_msg: "{{ control_plane_count }} control plane(s) and {{ worker_count }} worker(s) are Ready via the NLB endpoint"
+        success_msg: "{{ control_plane_count }} control plane(s) and {{ worker_count }} worker(s) are Ready (local API endpoint; NLB path checked from workers)"
 
     - name: Read kube-system pod state
       ansible.builtin.shell:
         cmd: |
           set -o pipefail
-          kubectl --kubeconfig /etc/kubernetes/admin.conf -n kube-system get pods -o json | python3 -c '
+          kubectl --kubeconfig /etc/kubernetes/admin.conf --server=https://127.0.0.1:6443 -n kube-system get pods -o json | python3 -c '
           import json, sys
           data = json.load(sys.stdin)
           bad = [p["metadata"]["name"] for p in data["items"] if p["status"].get("phase") != "Running"]
@@ -136,7 +136,7 @@
     - name: Read Cilium status from the agent DaemonSet
       ansible.builtin.command:
         cmd: >-
-          kubectl --kubeconfig /etc/kubernetes/admin.conf -n kube-system
+          kubectl --kubeconfig /etc/kubernetes/admin.conf --server=https://127.0.0.1:6443 -n kube-system
           exec ds/cilium -- cilium status --brief
       register: cilium_status
       changed_when: false
@@ -155,7 +155,7 @@
       ansible.builtin.shell:
         cmd: |
           set -euo pipefail
-          kubectl --kubeconfig /etc/kubernetes/admin.conf apply -f - <<'EOF'
+          kubectl --kubeconfig /etc/kubernetes/admin.conf --server=https://127.0.0.1:6443 apply -f - <<'EOF'
           apiVersion: v1
           kind: Pod
           metadata:
@@ -200,7 +200,7 @@
     - name: Wait for the connectivity pods to be Ready
       ansible.builtin.command:
         cmd: >-
-          kubectl --kubeconfig /etc/kubernetes/admin.conf wait
+          kubectl --kubeconfig /etc/kubernetes/admin.conf --server=https://127.0.0.1:6443 wait
           --for=condition=Ready pod/{{ item }} --timeout=240s
       loop:
         - poc2-conn-a
@@ -214,7 +214,7 @@
     - name: Read the second pod address
       ansible.builtin.command:
         cmd: >-
-          kubectl --kubeconfig /etc/kubernetes/admin.conf get pod poc2-conn-b
+          kubectl --kubeconfig /etc/kubernetes/admin.conf --server=https://127.0.0.1:6443 get pod poc2-conn-b
           -o jsonpath={.status.podIP}
       register: pod_b_ip
       changed_when: false
@@ -225,7 +225,7 @@
     - name: Ping from worker-1 to cp-1 across the Cilium overlay
       ansible.builtin.command:
         cmd: >-
-          kubectl --kubeconfig /etc/kubernetes/admin.conf exec poc2-conn-a --
+          kubectl --kubeconfig /etc/kubernetes/admin.conf --server=https://127.0.0.1:6443 exec poc2-conn-a --
           ping -c 3 {{ pod_b_ip.stdout | trim }}
       register: pod_ping
       changed_when: false
@@ -244,7 +244,7 @@
     - name: Remove the connectivity test pods
       ansible.builtin.command:
         cmd: >-
-          kubectl --kubeconfig /etc/kubernetes/admin.conf delete pod
+          kubectl --kubeconfig /etc/kubernetes/admin.conf --server=https://127.0.0.1:6443 delete pod
           poc2-conn-a poc2-conn-b --ignore-not-found
       register: conn_delete
       changed_when: false
@@ -252,6 +252,28 @@
       retries: 3
       delay: 5
       until: conn_delete.rc == 0
+
+# ------------------------------------------------------------------------------
+
+- name: Validate the API through the NLB from the workers
+  hosts: workers
+  gather_facts: false
+  tasks:
+    - name: Request /readyz through the NLB endpoint
+      ansible.builtin.command:
+        cmd: >-
+          curl -sk --max-time 10 https://{{ nlb_dns_name }}:6443/readyz
+      register: nlb_readyz
+      until: nlb_readyz.rc == 0 and (nlb_readyz.stdout | trim) == 'ok'
+      retries: 12
+      delay: 5
+      changed_when: false
+
+    - name: Assert the worker can reach the API through the NLB endpoint
+      ansible.builtin.assert:
+        that:
+          - (nlb_readyz.stdout | trim) == 'ok'
+        success_msg: "{{ inventory_hostname }} reached the API through the NLB endpoint"
 
 # ------------------------------------------------------------------------------
 

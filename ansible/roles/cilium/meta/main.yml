@@ -1,3 +1,4 @@
 ---
 dependencies:
+  - role: wait_for_api
   - role: helm

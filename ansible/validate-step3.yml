@@ -10,7 +10,7 @@
       ansible.builtin.shell:
         cmd: |
           set -o pipefail
-          kubectl --kubeconfig /etc/kubernetes/admin.conf -n {{ argocd_namespace }} get deploy -o json | python3 -c '
+          kubectl --kubeconfig /etc/kubernetes/admin.conf --server=https://127.0.0.1:6443 -n {{ argocd_namespace }} get deploy -o json | python3 -c '
           import json, sys
           items = json.load(sys.stdin)["items"]
           bad = [d["metadata"]["name"] for d in items
@@ -35,7 +35,7 @@
       ansible.builtin.shell:
         cmd: |
           set -o pipefail
-          kubectl --kubeconfig /etc/kubernetes/admin.conf -n {{ argocd_namespace }} get pods -o json | python3 -c '
+          kubectl --kubeconfig /etc/kubernetes/admin.conf --server=https://127.0.0.1:6443 -n {{ argocd_namespace }} get pods -o json | python3 -c '
           import json, sys
           items = json.load(sys.stdin)["items"]
           bad = [p["metadata"]["name"] for p in items if p.get("status", {}).get("phase") != "Running"]
@@ -59,7 +59,7 @@
       ansible.builtin.shell:
         cmd: |
           set -o pipefail
-          kubectl --kubeconfig /etc/kubernetes/admin.conf -n {{ argocd_namespace }} \
+          kubectl --kubeconfig /etc/kubernetes/admin.conf --server=https://127.0.0.1:6443 -n {{ argocd_namespace }} \
             get application {{ argocd_application }} -o json | python3 -c '
           import json, sys
           app = json.load(sys.stdin)
@@ -91,7 +91,7 @@
       ansible.builtin.shell:
         cmd: |
           set -o pipefail
-          kubectl --kubeconfig /etc/kubernetes/admin.conf -n {{ argocd_demo_namespace }} get pods -o json | python3 -c '
+          kubectl --kubeconfig /etc/kubernetes/admin.conf --server=https://127.0.0.1:6443 -n {{ argocd_demo_namespace }} get pods -o json | python3 -c '
           import json, sys
           items = json.load(sys.stdin)["items"]
           running = [p for p in items if p.get("status", {}).get("phase") == "Running"]
@@ -115,7 +115,7 @@
     - name: Read the demo Service endpoints
       ansible.builtin.command:
         cmd: >-
-          kubectl --kubeconfig /etc/kubernetes/admin.conf -n {{ argocd_demo_namespace }}
+          kubectl --kubeconfig /etc/kubernetes/admin.conf --server=https://127.0.0.1:6443 -n {{ argocd_demo_namespace }}
           get endpoints {{ argocd_application }}
           -o jsonpath={.subsets[*].addresses[*].ip}
       register: demo_endpoints
@@ -134,7 +134,7 @@
     - name: Read the repo-server log tail
       ansible.builtin.command:
         cmd: >-
-          kubectl --kubeconfig /etc/kubernetes/admin.conf -n {{ argocd_namespace }}
+          kubectl --kubeconfig /etc/kubernetes/admin.conf --server=https://127.0.0.1:6443 -n {{ argocd_namespace }}
           logs deploy/argocd-repo-server --tail=300
       register: repo_logs
       changed_when: false
@@ -149,7 +149,7 @@
           - "'repository not found' not in repo_logs.stdout"
         fail_msg: >-
           repo-server reports a Git authentication/TLS problem. Inspect with
-          `kubectl -n {{ argocd_namespace }} logs deploy/argocd-repo-server`.
+          `kubectl --kubeconfig /etc/kubernetes/admin.conf --server=https://127.0.0.1:6443 -n {{ argocd_namespace }} logs deploy/argocd-repo-server`.
         success_msg: "repo-server cloned {{ argocd_repo_url }} without auth or TLS errors"
 
     - name: Report the GitOps summary
@@ -158,4 +158,4 @@
           - "Argo CD: {{ argocd_deploys.stdout | trim }}"
           - "Application {{ argocd_application }}: {{ argocd_app.stdout | trim }}"
           - "Demo workloads: {{ demo_pods.stdout | trim }}"
-          - "UI access: kubectl -n {{ argocd_namespace }} port-forward svc/argocd-server 8443:443"
+          - "UI access: kubectl --kubeconfig /etc/kubernetes/admin.conf --server=https://127.0.0.1:6443 -n {{ argocd_namespace }} port-forward svc/argocd-server 8443:443"

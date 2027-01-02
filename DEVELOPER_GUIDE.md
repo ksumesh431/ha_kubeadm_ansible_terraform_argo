@@ -18,8 +18,10 @@ complete: 4A (etcd 3 -> 5), 4B (etcd-5 stopped, quorum held with 4 of 5) and 4C
 (5 -> 3, etcd-4/5 removed) all passed their gates. The 2026-12-30 validation
 used 3 control planes and t3.medium CP/worker. Current tfvars (budget
 price/perf): 3 etcd (`t3a.small`), 1 control plane (`t3a.medium`, single /
-non-HA), 1 worker (`t3a.medium`); `control_plane_count` accepts 1 or 3. Step 5
-is not started.
+non-HA), 1 worker (`t3a.medium`); `control_plane_count` accepts 1 or 3. On
+2027-01-02 the single-control-plane t3a layout passed `site.yml` with both
+gates green after the NLB self-hairpin fix (section 10). Step 5 is not
+started.
 
 ---
 
@@ -106,7 +108,7 @@ poc_2_self_managed/
     inventory/poc2.aws_ec2.yml     # dynamic inventory from tags
     roles/…                        # common, kube_packages, etcd_pki, etcd,
                                    # control_plane_init/join, worker_join,
-                                   # helm, cilium, argocd
+                                   # wait_for_api, helm, cilium, argocd
 ```
 
 Generated, gitignored, never committed:
@@ -297,9 +299,9 @@ reused for the play (`ControlMaster`/`ControlPersist`), with `pipelining = True`
 | `kube-packages.yml` | cluster nodes (control planes + workers) | containerd 2.2.2 (`SystemdCgroup`, `pause:3.10.2`, asserted), kubeadm/kubelet/kubectl 1.36.8 (version-asserted, held) |
 | `etcd-pki.yml` | controller | CA (RSA-4096, 10y) + per-member server/peer + client certs (5y) into `.pki/` |
 | `etcd.yml` | the etcd members | systemd etcd 3.7.4, mTLS, `initial-cluster`, then waits for quorum health |
-| `control-plane.yml` | `control_plane[0]`, then rest | `kubeadm init --skip-phases=addon/kube-proxy`, fetch reusable PKI to `.state/cp-pki/`, then two joins with that PKI pre-placed |
+| `control-plane.yml` | `control_plane[0]`, then rest | `kubeadm init --skip-phases=addon/kube-proxy`, fetch reusable PKI to `.state/cp-pki/`, wait for the local API, joins with that PKI pre-placed, then wait for all NLB targets healthy from the controller |
 | `workers.yml` | worker nodes | `kubeadm join` with the pinned token and CA hash |
-| `cilium.yml` | `control_plane[0]` | Helm 4.3.3, Cilium 1.20.5, `kubeProxyReplacement=true`, `ipam.mode=kubernetes` |
+| `cilium.yml` | `control_plane[0]` | Helm 4.3.3, Cilium 1.20.5, `kubeProxyReplacement=true`, `ipam.mode=kubernetes` (Helm uses `--kube-apiserver https://127.0.0.1:6443`) |
 | `validate.yml` | `control_plane[0]` + controller | the Step 2 gate (below) |
 | `argocd.yml` | `control_plane[0]` | Helm 4.3.3, Argo CD chart 10.20.9, AppProject + Application pointing at `charts/poc2-demo` |
 | `validate-step3.yml` | `control_plane[0]` | the Step 3 gate (below) |
@@ -331,12 +333,14 @@ reports that as `INFO`, not a failure.
 
 1. etcd membership matches the generated plan (etcd-1/2/3 at baseline), one
    elected leader, all endpoints healthy.
-2. Every cluster node is `Ready` through the NLB kubeconfig (control planes +
-   workers; 2 at the current tfvars).
+2. Every cluster node is `Ready` (read via the local API endpoint
+   `127.0.0.1:6443` on the first control plane; the NLB path is checked
+   separately from the workers).
 3. Every `kube-system` pod `Running` (cilium, cilium-operator, coredns).
 4. `cilium status --brief` reports OK.
 5. A worker-1 pod pings a cp-1 pod (control-plane toleration) with 0% packet loss.
-6. Every control-plane NLB target is `healthy` (closes Step 1's deferred item).
+6. Every worker reaches `/readyz` through the NLB DNS name.
+7. Every control-plane NLB target is `healthy` (closes Step 1's deferred item).
 
 ### Step 3
 
@@ -369,8 +373,9 @@ Running `kubectl` as root without a config falls back to the legacy endpoint
 Use one of:
 
 ```bash
-kubectl --kubeconfig /etc/kubernetes/admin.conf get all -A     # on a control plane
-kubectl get all -A                                            # on a control plane, as root
+# Node-local access must bypass the NLB (NLB self-hairpin, see section 10):
+kubectl --kubeconfig /etc/kubernetes/admin.conf --server=https://127.0.0.1:6443 get all -A
+kubectl --server=https://127.0.0.1:6443 get all -A   # as root (uses /root/.kube/config)
 ```
 
 **kubectl from this laptop** (the NLB is internal-only). Forward 6443 from a
@@ -437,7 +442,8 @@ port-forwards are needed (the laptop cannot reach the internal NLB):
 1. On the first control plane, in an SSM shell:
 
 ```bash
-kubectl -n argocd port-forward svc/argocd-server 8443:443
+kubectl --kubeconfig /etc/kubernetes/admin.conf --server=https://127.0.0.1:6443 \
+  -n argocd port-forward svc/argocd-server 8443:443
 ```
 
 2. On this laptop:
@@ -454,7 +460,8 @@ aws ssm start-session --target <cp-instance-id> --region ap-southeast-2 \
 Admin password (username `admin`):
 
 ```bash
-kubectl -n argocd get secret argocd-initial-admin-secret \
+kubectl --kubeconfig /etc/kubernetes/admin.conf --server=https://127.0.0.1:6443 \
+  -n argocd get secret argocd-initial-admin-secret \
   -o jsonpath='{.data.password}' | base64 -d; echo
 ```
 
@@ -512,8 +519,30 @@ Certificate lifetimes are set in `00-static.yml`: CA `+3650d`, leaves `+1825d`.
   progress`; the second run also races the first over the same nodes.
 - **`etcdctl` is only on the etcd nodes**, by design. The gate runs the etcd
   checks on `etcd[0]` and the cluster checks on `control_plane[0]`.
-- **kubectl through the NLB can time out briefly while targets converge.** The
-  gate retries the node and pod reads; a single `i/o timeout` is not a fault.
+- **NLB self-hairpin breaks node-local API access on a control plane that is
+  also an NLB target.** With client IP preservation, a connection from cp-1 to
+  the NLB IP is forwarded back to cp-1 with `src=dst=cp-1's IP`; the kernel
+  sends the SYN-ACK over loopback (bypassing the NLB), the client socket
+  (connected to the NLB IP) sends RST, and the call fails after 30s with
+  `dial tcp <nlb-ip>:6443: i/o timeout`. Workers are not targets, so they reach
+  the NLB normally. With 1 control plane the self-hairpin is guaranteed; with
+  3 CPs a local call can still hash to itself. Therefore:
+  - node-local `kubectl` uses `--server=https://127.0.0.1:6443` and Helm uses
+    `--kube-apiserver https://127.0.0.1:6443` (127.0.0.1 is in certSANs);
+  - `wait_for_api` polls the **local** endpoint at the end of
+    `control_plane_init` and before Cilium/Argo CD Helm runs;
+  - `control-plane.yml` waits for **all** NLB targets to report `healthy` via
+    `elbv2 describe-target-health` from the controller before workers join
+    (TCP health check interval 10s, healthy threshold 2);
+  - `validate.yml`/`validate-step4.yml` check the NLB path by requesting
+    `/readyz` through the NLB DNS name from the workers, and assert all
+    `control_plane_count` targets are healthy;
+  - Cilium's `k8sServiceHost` is the control-plane private IP when
+    `control_plane_count = 1` (the NLB DNS name would make cp-1's Cilium agent
+    hairpin and keep the DaemonSet at 1/2 until Helm rolls back), and the NLB
+    DNS name when there are 3 control planes.
+  AWS NLB DNS names still end in `.elb.<region>.amazonaws.com` (`*.elb` is
+  shared by ALB and NLB; the type is `load_balancer_type = "network"`).
 - **etcd `initial-cluster-state=existing` needs `--initial-cluster`** listing the
   cluster including the joining member's own name. Omitting it fails with
   `cannot fetch cluster info from peer urls`; listing only other members fails
@@ -522,9 +551,10 @@ Certificate lifetimes are set in `00-static.yml`: CA `+3650d`, leaves `+1825d`.
 - **Unstarted etcd members have no `name` in `member list -w json`** (only `ID`
   and `peerURLs`). Check membership by peer URL, not name, and use
   `map(attribute='name', default='')` / `selectattr('name', 'defined')`.
-- **Node-local kubectl must use `--server=https://127.0.0.1:6443`** (127.0.0.1 is
-  in the certSANs); going through the NLB for local admin calls hits transient
-  `i/o timeout`s.
+- **Node-local kubectl must use `--server=https://127.0.0.1:6443`** and Helm
+  `--kube-apiserver https://127.0.0.1:6443` (127.0.0.1 is in the certSANs).
+  Going through the NLB from a control plane hits the NLB self-hairpin above;
+  it is deterministic when that node is the only target.
 - **SSH-over-SSM quirks**: AWS CLI v2 prints its session banner to stdout
   (`ssm-ssh-proxy.py` strips it), and the default `mlkem768x25519-sha256` KEX
   reply is corrupted through the SSM port session — pin
