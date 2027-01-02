@@ -84,25 +84,27 @@ enable_ssm_vpc_endpoints = false
 # With az_count = 3 that gives:
 #   etcd-1..3 -> 10.30.0.10 / 10.30.4.10 / 10.30.8.10   (az0/az1/az2)
 #   etcd-4    -> 10.30.0.11 (az0),  etcd-5 -> 10.30.4.11 (az1)
-#   cp-1..3   -> 10.30.1.10 / 10.30.5.10 / 10.30.9.10
+#   cp-1..3   -> 10.30.1.10 / 10.30.5.10 / 10.30.9.10 (with control_plane_count = 1 only cp-1 exists)
 #   worker-N  -> 10.30.2.10 (az0), 10.30.6.10 (az1)
 #
 # Step 4 scale-up 3 -> 5 is literally `etcd_count = 5` (adds etcd-4/etcd-5);
 # scale-down 5 -> 3 is `etcd_count = 3` (removes them).
 #
-# 1 worker (not the runbook's 2) is a deliberate cost deviation; gates are
-# adapted to 4 cluster nodes. Instance types: t3.small for etcd, t3.medium for
-# control planes and workers. Quota: ap-southeast-2 Standard On-Demand is
-# 24 vCPU; 3 etcd = 14 vCPU, 5 etcd = 18 vCPU.
+# Cost deviations: control_plane_count = 1 (single control plane, no HA; 3 is
+# the HA design) and 1 worker (the runbook lists 2); the gates adapt to the
+# counts. Budget price/perf sizing: t3a.small for etcd (2 vCPU / 2 GiB) and
+# t3a.medium for control plane and worker (2 vCPU / 4 GiB); all burstable with
+# standard CPU credits. Quota: ap-southeast-2 Standard On-Demand is 24 vCPU;
+# current 5 nodes = 10 vCPU, 3 CP = 14 vCPU, 5 etcd + 3 CP + 1 worker = 18 vCPU.
 # -----------------------------------------------------------------------------
 
 etcd_count          = 3
-control_plane_count = 3
+control_plane_count = 1
 worker_count        = 1
 
-etcd_instance_type          = "t3.small"
+etcd_instance_type          = "t3a.small"
 etcd_volume_gb              = 20
-control_plane_instance_type = "t3.medium"
+control_plane_instance_type = "t3a.medium"
 control_plane_volume_gb     = 30
-worker_instance_type        = "t3.medium"
+worker_instance_type        = "t3a.medium"
 worker_volume_gb            = 30

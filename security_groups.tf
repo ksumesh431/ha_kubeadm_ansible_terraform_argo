@@ -1,9 +1,9 @@
 # ------------------------------------------------------------------------------
 # Four security groups:
 #   nlb    - attached to the internal NLB only
-#   etcd   - the three dedicated etcd nodes
-#   cp     - the three control-plane nodes
-#   worker - the two standard worker nodes
+#   etcd   - the dedicated etcd nodes
+#   cp     - the control-plane nodes
+#   worker - the standard worker nodes
 #
 # There is no SSH (22) rule anywhere, and no ingress rule references
 # 0.0.0.0/0. Administrative access is SSM Session Manager over the NAT gateway.

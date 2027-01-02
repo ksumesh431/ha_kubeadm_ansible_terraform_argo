@@ -8,23 +8,23 @@ run "step1_plan_contract" {
 
   # --- nodes ---------------------------------------------------------------
   assert {
-    condition     = contains([7, 8, 9, 10], length(aws_instance.node))
-    error_message = "The plan must contain 8 nodes (3 etcd) or 10 nodes (5 etcd, Step 4 scale-up)."
+    condition     = length(aws_instance.node) == var.etcd_count + var.control_plane_count + var.worker_count
+    error_message = "The plan must contain etcd_count + control_plane_count + worker_count nodes."
   }
 
   assert {
-    condition     = contains([3, 5], length([for k in keys(aws_instance.node) : k if startswith(k, "etcd-")]))
-    error_message = "There must be 3 or 5 etcd nodes."
+    condition     = contains([3, 5], var.etcd_count) && length([for k in keys(aws_instance.node) : k if startswith(k, "etcd-")]) == var.etcd_count
+    error_message = "There must be 3 or 5 etcd nodes (matching etcd_count)."
   }
 
   assert {
-    condition     = length([for k in keys(aws_instance.node) : k if startswith(k, "cp-")]) == 3
-    error_message = "Step 1 must plan exactly 3 control-plane nodes."
+    condition     = contains([1, 3], var.control_plane_count) && length([for k in keys(aws_instance.node) : k if startswith(k, "cp-")]) == var.control_plane_count
+    error_message = "control_plane_count must be 1 or 3 and the plan must contain that many cp-* nodes."
   }
 
   assert {
-    condition     = contains([1, 2], length([for k in keys(aws_instance.node) : k if startswith(k, "worker-")]))
-    error_message = "The plan must contain 1 or 2 worker nodes."
+    condition     = contains([1, 2], var.worker_count) && length([for k in keys(aws_instance.node) : k if startswith(k, "worker-")]) == var.worker_count
+    error_message = "worker_count must be 1 or 2 and the plan must contain that many worker-* nodes."
   }
 
   assert {
@@ -45,6 +45,19 @@ run "step1_plan_contract" {
   assert {
     condition     = alltrue([for i in aws_instance.node : i.root_block_device[0].encrypted == true])
     error_message = "Every node root volume must be encrypted (account default encryption is off)."
+  }
+
+  assert {
+    condition = alltrue([
+      for k, i in aws_instance.node :
+      i.instance_type == (startswith(k, "etcd-") ? var.etcd_instance_type : (startswith(k, "cp-") ? var.control_plane_instance_type : var.worker_instance_type))
+    ])
+    error_message = "Each node must use its role-specific instance type variable."
+  }
+
+  assert {
+    condition     = alltrue([for i in aws_instance.node : i.credit_specification[0].cpu_credits == "standard"])
+    error_message = "Burstable (t2/t3/t3a/t4g) nodes must use standard CPU credits."
   }
 
   assert {
@@ -96,7 +109,7 @@ run "step1_plan_contract" {
 
   assert {
     condition     = aws_lb.this.enable_cross_zone_load_balancing == true
-    error_message = "Cross-zone load balancing must be enabled so all three control planes are used."
+    error_message = "Cross-zone load balancing must be enabled so every control plane is used."
   }
 
   assert {
@@ -105,8 +118,8 @@ run "step1_plan_contract" {
   }
 
   assert {
-    condition     = length(aws_lb_target_group_attachment.control_plane) == 3
-    error_message = "All three control-plane nodes must be registered as NLB targets."
+    condition     = length(aws_lb_target_group_attachment.control_plane) == var.control_plane_count
+    error_message = "Every control-plane node must be registered as an NLB target."
   }
 
   # --- security groups -----------------------------------------------------

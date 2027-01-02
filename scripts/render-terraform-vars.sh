@@ -49,6 +49,8 @@ lines = [
     f'control_plane_endpoint: "{nlb_dns}:6443"',
     f'target_group_arn: "{val("target_group_arn")}"',
     f'ansible_transfer_bucket: "{val("ansible_transfer_bucket")}"',
+    f"control_plane_count: {len(control_plane_ips)}",
+    f'worker_count: {sum(1 for n in nodes.values() if n["role"] == "worker")}',
     'etcd_initial_cluster: "{}"'.format(
         ",".join(f"{name}=https://{ip}:2380" for name, ip in etcd_members)
     ),

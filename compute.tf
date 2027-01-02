@@ -26,7 +26,7 @@ resource "aws_instance" "node" {
   # predictable and never silently bill unlimited mode. The block is only
   # rendered for burstable types, where the argument is valid.
   dynamic "credit_specification" {
-    for_each = can(regex("^t[234]\\.", each.value.instance_type)) ? [1] : []
+    for_each = can(regex("^t[234][a-z]?\\.", each.value.instance_type)) ? [1] : []
 
     content {
       cpu_credits = "standard"

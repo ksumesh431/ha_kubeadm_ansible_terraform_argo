@@ -73,7 +73,7 @@
           - etcd_health.rc == 0
           - "'unhealthy' not in etcd_health.stdout"
         fail_msg: "etcd health check failed:\n{{ etcd_health.stdout }}\n{{ etcd_health.stderr }}"
-        success_msg: "all three etcd endpoints are healthy"
+        success_msg: "all {{ etcd_endpoints | length }} etcd endpoints are healthy"
 
 # ------------------------------------------------------------------------------
 
@@ -100,14 +100,14 @@
       delay: 10
       until: node_state.rc == 0
 
-    - name: Assert all five nodes are Ready
+    - name: Assert all cluster nodes are Ready
       ansible.builtin.assert:
         that:
-          - node_state.stdout_lines[0].split()[0] | int == 4
-          - node_state.stdout_lines[0].split()[1] | int == 4
-          - node_state.stdout_lines[1].split() | sort == ['cp-1', 'cp-2', 'cp-3', 'worker-1']
-        fail_msg: "node readiness is not 4/4:\n{{ node_state.stdout }}"
-        success_msg: "3 control planes and 1 worker are Ready via the NLB endpoint"
+          - (node_state.stdout_lines[0].split()[0] | int) == (control_plane_count | int) + (worker_count | int)
+          - (node_state.stdout_lines[0].split()[1] | int) == (control_plane_count | int) + (worker_count | int)
+          - (node_state.stdout_lines[1].split() | sort) == (nodes | dict2items | rejectattr('value.role', 'equalto', 'etcd') | map(attribute='key') | sort)
+        fail_msg: "node readiness is not {{ control_plane_count + worker_count }}/{{ control_plane_count + worker_count }}:\n{{ node_state.stdout }}"
+        success_msg: "{{ control_plane_count }} control plane(s) and {{ worker_count }} worker(s) are Ready via the NLB endpoint"
 
     - name: Read kube-system pod state
       ansible.builtin.shell:
@@ -269,10 +269,10 @@
       register: tg_health
       changed_when: false
 
-    - name: Assert all three API targets are healthy
+    - name: Assert all API targets are healthy
       ansible.builtin.assert:
         that:
-          - tg_health.stdout.split() | length == 3
+          - (tg_health.stdout.split() | length) == (control_plane_count | int)
           - tg_health.stdout.split() | unique == ['healthy']
         fail_msg: "NLB targets are not all healthy: {{ tg_health.stdout }}"
-        success_msg: "all three control planes are healthy NLB targets on 6443"
+        success_msg: "all {{ control_plane_count }} control plane(s) are healthy NLB targets on 6443"

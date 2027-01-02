@@ -119,12 +119,12 @@ variable "etcd_count" {
 }
 
 variable "control_plane_count" {
-  description = "Number of control-plane nodes. Fixed at 3 (all three are NLB targets)."
+  description = "Number of control-plane nodes: 1 (single control plane, no HA) or 3 (HA, all are NLB targets)."
   type        = number
 
   validation {
-    condition     = var.control_plane_count == 3
-    error_message = "control_plane_count must be 3."
+    condition     = contains([1, 3], var.control_plane_count)
+    error_message = "control_plane_count must be 1 or 3."
   }
 }
 
@@ -139,12 +139,12 @@ variable "worker_count" {
 }
 
 variable "etcd_instance_type" {
-  description = "Instance type for the etcd members (for example t3.small)."
+  description = "Instance type for the etcd members (for example t3a.small)."
   type        = string
 
   validation {
     condition     = can(regex("^[a-z][a-z0-9]*\\.[a-z0-9]+$", var.etcd_instance_type))
-    error_message = "etcd_instance_type must look like t3.small or m6i.large."
+    error_message = "etcd_instance_type must look like t3a.small or m6i.large."
   }
 }
 
@@ -159,12 +159,12 @@ variable "etcd_volume_gb" {
 }
 
 variable "control_plane_instance_type" {
-  description = "Instance type for the control-plane nodes (for example t3.medium)."
+  description = "Instance type for the control-plane nodes (for example t3a.medium)."
   type        = string
 
   validation {
     condition     = can(regex("^[a-z][a-z0-9]*\\.[a-z0-9]+$", var.control_plane_instance_type))
-    error_message = "control_plane_instance_type must look like t3.medium or m6i.large."
+    error_message = "control_plane_instance_type must look like t3a.medium or m6i.large."
   }
 }
 
@@ -179,12 +179,12 @@ variable "control_plane_volume_gb" {
 }
 
 variable "worker_instance_type" {
-  description = "Instance type for the worker nodes (for example t3.medium)."
+  description = "Instance type for the worker nodes (for example t3a.medium)."
   type        = string
 
   validation {
     condition     = can(regex("^[a-z][a-z0-9]*\\.[a-z0-9]+$", var.worker_instance_type))
-    error_message = "worker_instance_type must look like t3.medium or m6i.large."
+    error_message = "worker_instance_type must look like t3a.medium or m6i.large."
   }
 }
 

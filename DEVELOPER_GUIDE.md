@@ -1,6 +1,6 @@
 # Developer Guide — poc_2_self_managed
 
-Self-managed Kubernetes lab on AWS: external etcd, three kubeadm control planes
+Self-managed Kubernetes lab on AWS: external etcd, kubeadm control planes
 behind an internal NLB, Cilium CNI, Argo CD, etcd quorum tests, and GPU nodes.
 
 This guide is the operational companion to:
@@ -15,8 +15,11 @@ This guide is the operational companion to:
 build (Kubernetes 1.36.8, external etcd 3.7.4, Cilium 1.20.5 with kube-proxy
 replacement, Argo CD 10.20.9 syncing `poc2-demo` from GitHub). Step 4 is
 complete: 4A (etcd 3 -> 5), 4B (etcd-5 stopped, quorum held with 4 of 5) and 4C
-(5 -> 3, etcd-4/5 removed) all passed their gates. Current topology: 3 etcd,
-3 control planes, 1 worker. Step 5 is not started.
+(5 -> 3, etcd-4/5 removed) all passed their gates. The 2026-12-30 validation
+used 3 control planes and t3.medium CP/worker. Current tfvars (budget
+price/perf): 3 etcd (`t3a.small`), 1 control plane (`t3a.medium`, single /
+non-HA), 1 worker (`t3a.medium`); `control_plane_count` accepts 1 or 3. Step 5
+is not started.
 
 ---
 
@@ -24,9 +27,12 @@ complete: 4A (etcd 3 -> 5), 4B (etcd-5 stopped, quorum held with 4 of 5) and 4C
 
 | Role | Count | Instance | Private IPs | Notes |
 |---|---|---|---|---|
-| etcd | 3 | `t3.small` | `10.30.0.10`, `10.30.4.10`, `10.30.8.10` | systemd service, no kubelet/containerd |
-| control plane | 3 | `t3.medium` | `10.30.1.10`, `10.30.5.10`, `10.30.9.10` | kubeadm, NLB targets on 6443 |
-| worker | 1 | `t3.medium` | `10.30.2.10` | Cilium, Argo CD, lab workloads. Runbook lists 2 workers; 1 is a deliberate cost deviation |
+| etcd | 3 | `t3a.small` | `10.30.0.10`, `10.30.4.10`, `10.30.8.10` | systemd service, no kubelet/containerd |
+| control plane | 1 (or 3) | `t3a.medium` | `10.30.1.10` (`10.30.5.10`, `10.30.9.10` when 3) | kubeadm, NLB targets on 6443; 1 = non-HA budget mode |
+| worker | 1 | `t3a.medium` | `10.30.2.10` | Cilium, Argo CD, lab workloads. Runbook lists 2 workers; 1 is a deliberate cost deviation |
+
+Budget price/perf sizing: `t3a.small` etcd / `t3a.medium` control plane and
+worker, all burstable with standard CPU credits (`cpu_credits = standard`).
 
 - VPC `10.30.0.0/16`, 9 private /24s (one per role per AZ) + 3 public /24s.
 - Single NAT gateway; VPC flow logs off; SSM interface endpoints off (NAT suffices).
@@ -136,13 +142,13 @@ terraform init                                   # first checkout only (S3 backe
 ### 4.2 Fresh build from zero (Steps 1-3)
 
 ```bash
-# 1. Infrastructure: VPC, SGs, NLB, 7 nodes (etcd_count=3), transfer bucket
+# 1. Infrastructure: VPC, SGs, NLB, 5 nodes (3 etcd + 1 CP + 1 worker), transfer bucket
 terraform apply
 
 # 2. Render AWS-derived Ansible variables (NLB DNS, instance ids, etcd members)
 scripts/render-terraform-vars.sh
 
-# 3. Step 1 gate: waits for 7/7 SSM Online and cloud-init, then asserts
+# 3. Step 1 gate: waits for all nodes SSM Online and cloud-init, then asserts
 scripts/validate-step1.sh
 
 # 4. Push the controller SSH key to all nodes (SSH-over-SSM transport)
@@ -287,12 +293,12 @@ reused for the play (`ControlMaster`/`ControlPersist`), with `pipelining = True`
 
 | Playbook | Hosts | Effect |
 |---|---|---|
-| `prepare.yml` | all 7 | base packages, `overlay`/`br_netfilter`, bridge and forwarding sysctls, swap assertion |
-| `kube-packages.yml` | 4 cluster nodes (3 CP + 1 worker) | containerd 2.2.2 (`SystemdCgroup`, `pause:3.10.2`, asserted), kubeadm/kubelet/kubectl 1.36.8 (version-asserted, held) |
+| `prepare.yml` | all nodes | base packages, `overlay`/`br_netfilter`, bridge and forwarding sysctls, swap assertion |
+| `kube-packages.yml` | cluster nodes (control planes + workers) | containerd 2.2.2 (`SystemdCgroup`, `pause:3.10.2`, asserted), kubeadm/kubelet/kubectl 1.36.8 (version-asserted, held) |
 | `etcd-pki.yml` | controller | CA (RSA-4096, 10y) + per-member server/peer + client certs (5y) into `.pki/` |
-| `etcd.yml` | 3 etcd nodes | systemd etcd 3.7.4, mTLS, `initial-cluster`, then waits for quorum health |
+| `etcd.yml` | the etcd members | systemd etcd 3.7.4, mTLS, `initial-cluster`, then waits for quorum health |
 | `control-plane.yml` | `control_plane[0]`, then rest | `kubeadm init --skip-phases=addon/kube-proxy`, fetch reusable PKI to `.state/cp-pki/`, then two joins with that PKI pre-placed |
-| `workers.yml` | 1 worker | `kubeadm join` with the pinned token and CA hash |
+| `workers.yml` | worker nodes | `kubeadm join` with the pinned token and CA hash |
 | `cilium.yml` | `control_plane[0]` | Helm 4.3.3, Cilium 1.20.5, `kubeProxyReplacement=true`, `ipam.mode=kubernetes` |
 | `validate.yml` | `control_plane[0]` + controller | the Step 2 gate (below) |
 | `argocd.yml` | `control_plane[0]` | Helm 4.3.3, Argo CD chart 10.20.9, AppProject + Application pointing at `charts/poc2-demo` |
@@ -308,12 +314,13 @@ reused for the play (`ControlMaster`/`ControlPersist`), with `pipelining = True`
 scripts/validate-step1.sh
 ```
 
-Asserts: all planned nodes (7 with `etcd_count = 3`, 9 with `etcd_count = 5`)
-running in their planned private subnet with no public IP; no `0.0.0.0/0`
-ingress and no SSH rule; expected 8472/4240/10250/6443/2380 rules; every node
-`Online` in SSM (waits for registration); NAT egress from one node per role;
-cloud-init marker on every node; NLB internal, cross-zone, one listener on
-6443, 3 registered targets.
+Asserts: all planned nodes (`etcd_count + control_plane_count + worker_count`;
+5 with the current tfvars) running in their planned private subnet with no
+public IP; no `0.0.0.0/0` ingress and no SSH rule; expected
+8472/4240/10250/6443/2380 rules; every node `Online` in SSM (waits for
+registration); NAT egress from one node per role; cloud-init marker on every
+node; NLB internal, cross-zone, one listener on 6443, one registered target per
+control plane.
 
 The targets are `unhealthy` until Step 2 brings up kube-apiserver. The script
 reports that as `INFO`, not a failure.
@@ -322,13 +329,14 @@ reports that as `INFO`, not a failure.
 
 `validate.yml` asserts:
 
-1. etcd member list is exactly `etcd-1/2/3`, one elected leader, all endpoints
-   healthy.
-2. 4/4 nodes `Ready` through the NLB kubeconfig (3 control planes + 1 worker).
+1. etcd membership matches the generated plan (etcd-1/2/3 at baseline), one
+   elected leader, all endpoints healthy.
+2. Every cluster node is `Ready` through the NLB kubeconfig (control planes +
+   workers; 2 at the current tfvars).
 3. Every `kube-system` pod `Running` (cilium, cilium-operator, coredns).
 4. `cilium status --brief` reports OK.
 5. A worker-1 pod pings a cp-1 pod (control-plane toleration) with 0% packet loss.
-6. All three NLB targets are `healthy` (closes Step 1's deferred item).
+6. Every control-plane NLB target is `healthy` (closes Step 1's deferred item).
 
 ### Step 3
 
@@ -351,8 +359,8 @@ aws ssm start-session --target <instance-id> --region ap-southeast-2
 ```
 
 **kubectl on the nodes.** Only the control planes carry an admin credential:
-`/root/.kube/config` is installed on all three, and `/etc/kubernetes/admin.conf`
-is the source file. Workers have **no** admin kubeconfig by design — their only
+`/root/.kube/config` is installed on every control plane, and
+`/etc/kubernetes/admin.conf` is the source file. Workers have **no** admin kubeconfig by design — their only
 kubeconfig is `/etc/kubernetes/kubelet.conf`, which authenticates as
 `system:node:<name>` and cannot list cluster resources.
 
@@ -470,6 +478,7 @@ the single repository.
 | Change Cilium version/values | edit `ansible/group_vars/all/00-static.yml` or `roles/cilium/templates/values.yaml.j2`, re-run `cilium.yml` |
 | Change Kubernetes version | **not automated yet** — requires a node upgrade procedure; do not just bump the pin |
 | Add an etcd member (Step 4) | set `etcd_count = 5`, apply, `bootstrap-ssh.sh`, render vars, `etcd-scale-up.yml` (certs, member add, start, apiserver endpoints) |
+| Change control-plane count / node sizes | edit `control_plane_count` (`1` or `3`), `worker_count` (`1` or `2`), `etcd_count` (`3` or `5`) or `*_instance_type` in `poc_2.auto.tfvars`; `terraform apply`, then a fresh `site.yml` (recreate rather than in-place resize) |
 
 Certificate lifetimes are set in `00-static.yml`: CA `+3650d`, leaves `+1825d`.
 `kubeadm certs check-expiration` does **not** cover these; rotation is manual.
@@ -551,10 +560,21 @@ Certificate lifetimes are set in `00-static.yml`: CA `+3650d`, leaves `+1825d`.
 - **`group_vars` must be adjacent to the playbooks** — that is why playbooks
   live at `ansible/` root, not in a `playbooks/` subdirectory.
 - **SSM is slow.** Prefer few, coarse tasks; `forks` is set to 8.
-- **vCPU quota**: every node is 2 vCPU, so the baseline is 14 vCPU (7 nodes)
-  and Step 4 is 18 vCPU (9 nodes). The Standard On-Demand quota
-  (`L-1216C47A`, `ap-southeast-2`) is 24; any other instances in the region
-  count against it.
+- **vCPU quota**: every node is 2 vCPU. Current tfvars has 5 nodes (3 etcd +
+  1 CP + 1 worker) = 10 vCPU; 3 CP = 14 vCPU; Step 4 with 5 etcd + 3 CP +
+  1 worker = 18 vCPU. The Standard On-Demand quota (`L-1216C47A`,
+  `ap-southeast-2`) is 24; any other instances in the region count against it.
+- **Single control plane is non-HA.** `control_plane_count = 1` is a budget-mode
+  deviation from the 3-CP design: one NLB target and API downtime during
+  control-plane maintenance. The gates derive node and target counts from
+  tfvars.
+- **Burstable types get standard CPU credits** through the regex
+  `^t[234][a-z]?\.` in `compute.tf` (t2/t3/t3a/t4g). Keep that regex in sync
+  if you add another T family; non-T types (c7g, m7g, m6i) have no credit
+  specification.
+- **ARM/Graviton types (t4g/c7g/m7g) are not wired**: the AMI validation only
+  allows `amd64` and the helm/etcd roles download `linux-amd64` tarballs.
+  `t3a` (AMD x86) is the budget price/perf choice that needs no other changes.
 
 ---
 
@@ -636,7 +656,8 @@ scripts/run-playbook.sh validate-step4.yml -e phase=4c
   `/etc/kubernetes/manifests/kube-apiserver.yaml`, waits for local `/readyz`, and
   (on the first control plane) updates the ConfigMap with a single `kubectl patch`
   argv (JSON built on the controller; no shell/heredoc on the node).
-- **Step 4 is complete (2026-12-30).** Gate evidence:
+- **Step 4 is complete (2026-12-30).** Gate evidence (recorded on the 3-CP
+  t3.medium build; the gates now derive node/target counts from tfvars):
   - 4A: 5 etcd members, single leader, 5 healthy endpoints, kube-apiserver on
     5 endpoints, API write OK, Argo CD `Synced`/`Healthy`, 3/3 NLB targets.
   - 4B: etcd-5 stopped, 4 of 5 endpoints healthy, leader elected, API write OK,
@@ -649,9 +670,10 @@ scripts/run-playbook.sh validate-step4.yml -e phase=4c
 
 ### Gotchas
 
-- **vCPU quota**: adding the two `t3.small` nodes takes the account from 14 to
-  18 vCPU. The Standard On-Demand quota (`L-1216C47A`, `ap-southeast-2`) is 24,
-  so the scale-up fits; any other instances in the region count against it.
+- **vCPU quota**: adding the two etcd nodes takes the current 5-node layout
+  (10 vCPU) to 14 vCPU, or a 3-CP layout from 14 to 18 vCPU. The Standard
+  On-Demand quota (`L-1216C47A`, `ap-southeast-2`) is 24, so the scale-up fits;
+  any other instances in the region count against it.
 - **Host names in playbooks are inventory names** (`poc2-etcd-1`, `poc2-etcd-5`),
   not Terraform keys (`etcd-1`, `etcd-5`).
 - **Do not run `etcd.yml` after scaling up.** It is guarded to the bootstrap

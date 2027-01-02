@@ -48,14 +48,20 @@ for line in "${NODES[@]}"; do
 done
 NODE_ID_CSV="$(IFS=,; echo "${NODE_IDS[*]}")"
 
+read -r EXPECTED_CP EXPECTED_ETCD EXPECTED_WORKER < <(python3 -c '
+import json, sys
+roles = [n["role"] for n in json.load(sys.stdin).values()]
+print(roles.count("control-plane"), roles.count("etcd"), roles.count("worker"))
+' <<<"$NODES_JSON")
+
 # ------------------------------------------------------------------------------
 head1 "1. Terraform outputs"
 # ------------------------------------------------------------------------------
 EXPECTED="${#NODES[@]}"
-if [ "$EXPECTED" -ge 7 ]; then
-  pass "outputs describe $EXPECTED nodes (3 control planes, 3 etcd, ${EXPECTED} total)"
+if [ "$EXPECTED" -eq $((EXPECTED_CP + EXPECTED_ETCD + EXPECTED_WORKER)) ] && [ "$EXPECTED_ETCD" -ge 3 ] && [ "$EXPECTED_CP" -ge 1 ] && [ "$EXPECTED_WORKER" -ge 1 ]; then
+  pass "outputs describe $EXPECTED nodes ($EXPECTED_CP control plane(s), $EXPECTED_ETCD etcd, $EXPECTED_WORKER worker(s))"
 else
-  bad "outputs describe $EXPECTED nodes, expected at least 7"
+  bad "outputs describe $EXPECTED nodes ($EXPECTED_CP control plane(s), $EXPECTED_ETCD etcd, $EXPECTED_WORKER worker(s))"
 fi
 
 info "NLB DNS: $(terraform output -raw nlb_dns_name)"
@@ -260,10 +266,10 @@ fi
 TARGET_STATES="$(aws --region "$REGION" elbv2 describe-target-health --target-group-arn "$TG_ARN" \
   --query 'TargetHealthDescriptions[].[Target.Id,TargetHealth.State]' --output text)"
 TARGET_COUNT="$(grep -c . <<<"$TARGET_STATES" || true)"
-if [ "$TARGET_COUNT" -eq 3 ]; then
-  pass "3 targets registered in the API target group"
+if [ "$TARGET_COUNT" -eq "$EXPECTED_CP" ]; then
+  pass "$EXPECTED_CP targets registered in the API target group"
 else
-  bad "$TARGET_COUNT targets registered, expected 3"
+  bad "$TARGET_COUNT targets registered, expected $EXPECTED_CP"
 fi
 
 TARGET_HEALTHY=0
@@ -277,8 +283,8 @@ while read -r tid tstate; do
   fi
 done <<<"$TARGET_STATES"
 
-if [ "$TARGET_HEALTHY" -eq 3 ]; then
-  info "Runbook gate item 4 satisfied: all three API targets are healthy."
+if [ "$TARGET_HEALTHY" -eq "$EXPECTED_CP" ]; then
+  info "Runbook gate item 4 satisfied: all $EXPECTED_CP API targets are healthy."
 else
   info "Runbook gate item 4 (healthy 6443 targets) is deferred to Step 2 by design."
 fi

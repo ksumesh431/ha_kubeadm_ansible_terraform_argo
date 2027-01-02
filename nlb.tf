@@ -1,9 +1,9 @@
 # ------------------------------------------------------------------------------
-# Internal NLB in front of the three control planes, TCP passthrough on 6443.
+# Internal NLB in front of the control planes, TCP passthrough on 6443.
 #
 # Step 2 passes this DNS name to kubeadm as the control-plane endpoint. After
 # Step 1 the targets are registered but unhealthy: nothing listens on 6443 until
-# kube-apiserver exists. That is expected and Step 2's gate requires all three
+# kube-apiserver exists. That is expected and Step 2's gate requires all of them
 # healthy.
 # ------------------------------------------------------------------------------
 

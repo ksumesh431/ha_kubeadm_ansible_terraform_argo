@@ -144,13 +144,13 @@
       delay: 10
       until: node_ready.rc == 0
 
-    - name: Assert all four cluster nodes are Ready
+    - name: Assert all cluster nodes are Ready
       ansible.builtin.assert:
         that:
-          - node_ready.stdout.split()[0] | int == 4
-          - node_ready.stdout.split()[1] | int == 4
-        fail_msg: "node readiness is {{ node_ready.stdout }}"
-        success_msg: "4/4 nodes Ready"
+          - (node_ready.stdout.split()[0] | int) == (control_plane_count | int) + (worker_count | int)
+          - (node_ready.stdout.split()[1] | int) == (control_plane_count | int) + (worker_count | int)
+        fail_msg: "node readiness is {{ node_ready.stdout }} (expected {{ control_plane_count + worker_count }}/{{ control_plane_count + worker_count }})"
+        success_msg: "{{ control_plane_count + worker_count }}/{{ control_plane_count + worker_count }} nodes Ready"
 
     - name: Prove a write through the API works
       ansible.builtin.shell:
@@ -215,10 +215,10 @@
       register: tg_health
       changed_when: false
 
-    - name: Assert all three API targets are healthy
+    - name: Assert all API targets are healthy
       ansible.builtin.assert:
         that:
-          - tg_health.stdout.split() | length == 3
+          - (tg_health.stdout.split() | length) == (control_plane_count | int)
           - tg_health.stdout.split() | unique == ['healthy']
         fail_msg: "NLB targets are not all healthy: {{ tg_health.stdout }}"
-        success_msg: "3/3 API targets healthy"
+        success_msg: "{{ control_plane_count }}/{{ control_plane_count }} API targets healthy"

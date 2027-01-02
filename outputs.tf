@@ -59,7 +59,7 @@ output "kubernetes_api_endpoint" {
 }
 
 output "etcd_endpoints" {
-  description = "etcd client URLs for the three external members. Step 2 uses these in the kubeadm ExternalEtcd configuration."
+  description = "etcd client URLs for the external members. Step 2 uses these in the kubeadm ExternalEtcd configuration."
   value = [
     for k, n in local.nodes : "https://${n.private_ip}:2379" if n.role == "etcd"
   ]
@@ -78,17 +78,17 @@ output "nodes" {
 }
 
 output "control_plane_private_ips" {
-  description = "Private IPs of the three control-plane nodes, in map order."
+  description = "Private IPs of the control-plane nodes, in map order."
   value       = [for k, n in local.nodes : n.private_ip if n.role == "control-plane"]
 }
 
 output "etcd_private_ips" {
-  description = "Private IPs of the three etcd nodes, in map order."
+  description = "Private IPs of the etcd nodes, in map order."
   value       = [for k, n in local.nodes : n.private_ip if n.role == "etcd"]
 }
 
 output "worker_private_ips" {
-  description = "Private IPs of the two worker nodes, in map order."
+  description = "Private IPs of the worker nodes, in map order."
   value       = [for k, n in local.nodes : n.private_ip if n.role == "worker"]
 }
 
