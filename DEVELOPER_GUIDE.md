@@ -117,39 +117,132 @@ Generated, gitignored, never committed:
 ## 4. Full run sequence
 
 Run everything from the repository root with the local tooling on `PATH`.
+Run only **one** Ansible playbook at a time; concurrent runs collide on
+ControlMaster sockets and Helm locks.
 
 ```bash
 cd ~/scripts_wsl/k8s_gpu_workloads_project/poc_2_self_managed
 export PATH="$HOME/.local/bin:$PATH"
+```
 
-# 1. Infrastructure (VPC, SGs, NLB, nodes, Ansible transfer bucket)
+### 4.1 One-time controller setup
+
+```bash
+sudo scripts/install-session-manager-plugin.sh   # SSM plugin (sudo; idempotent)
+scripts/bootstrap-ansible.sh                     # uv venv + pinned collections
+terraform init                                   # first checkout only (S3 backend)
+```
+
+### 4.2 Fresh build from zero (Steps 1-3)
+
+```bash
+# 1. Infrastructure: VPC, SGs, NLB, 7 nodes (etcd_count=3), transfer bucket
 terraform apply
 
-# 2. Controller tooling (plugin needs sudo; bootstrap is idempotent)
-sudo scripts/install-session-manager-plugin.sh
-scripts/bootstrap-ansible.sh
-scripts/bootstrap-ssh.sh        # push the controller SSH key to all nodes (SSH-over-SSM)
-
-# 3. Render AWS-derived Ansible variables (must run AFTER apply)
+# 2. Render AWS-derived Ansible variables (NLB DNS, instance ids, etcd members)
 scripts/render-terraform-vars.sh
 
-# 4. Re-confirm Step 1 on the fresh build
+# 3. Step 1 gate: waits for 7/7 SSM Online and cloud-init, then asserts
 scripts/validate-step1.sh
 
-# 5. Push this project to GitHub (repo root) so charts/poc2-demo exists there
-#    Argo CD cannot sync until the chart is reachable.
+# 4. Push the controller SSH key to all nodes (SSH-over-SSM transport)
+scripts/bootstrap-ssh.sh
 
-# 6. Build the cluster, install Argo CD and run both gates
+# 5. Build the cluster, install Cilium and Argo CD, run Step 2 + Step 3 gates
 scripts/run-playbook.sh site.yml
 ```
 
-`site.yml` order: `prepare` → `kube-packages` → `etcd-pki` → `etcd` →
+`site.yml` runs, in order: `prepare` → `kube-packages` → `etcd-pki` → `etcd` →
 `control-plane` → `workers` → `cilium` → `validate` → `argocd` →
 `validate-step3`.
 
-Every task is an SSM session plus an S3 round trip, so a full run takes tens of
-minutes. Run individual phases with `scripts/run-playbook.sh etcd.yml` while
-debugging.
+Argo CD can only sync once `charts/poc2-demo` is reachable in GitHub, so the
+project must already be pushed (branch `main`) before `site.yml` runs; otherwise
+Step 3 retries until it is pushed.
+
+Every task is an SSH-over-SSM session (plus an S3 round trip for file
+transfers), so a full run takes tens of minutes (about 20 min on 2026-12-30).
+Run individual phases with `scripts/run-playbook.sh etcd.yml` while debugging.
+
+### 4.3 Re-running the gates later
+
+```bash
+scripts/validate-step1.sh
+scripts/run-playbook.sh validate.yml
+scripts/run-playbook.sh validate-step3.yml
+```
+
+### 4.4 Step 4: etcd 3 -> 5 -> fault -> 3
+
+```bash
+# --- 4A: scale up 3 -> 5 ---
+# edit poc_2.auto.tfvars: etcd_count = 5
+terraform apply                              # 2 to add (etcd-4, etcd-5)
+scripts/render-terraform-vars.sh
+scripts/bootstrap-ssh.sh                     # new nodes need the Ansible SSH key
+scripts/run-playbook.sh etcd-scale-up.yml
+scripts/run-playbook.sh validate-step4.yml -e phase=4a
+
+# --- 4B: fault injection (stops etcd on etcd-5) ---
+scripts/run-playbook.sh etcd-fault.yml
+scripts/run-playbook.sh validate-step4.yml -e phase=4b
+
+# --- 4C: scale down 5 -> 3 ---
+scripts/run-playbook.sh etcd-scale-down.yml
+# edit poc_2.auto.tfvars: etcd_count = 3
+terraform apply                              # 2 to destroy (etcd-4, etcd-5)
+scripts/render-terraform-vars.sh
+scripts/run-playbook.sh validate-step4.yml -e phase=4c
+
+# Re-confirm the Step 2 and Step 3 gates at the final topology
+scripts/run-playbook.sh validate.yml
+scripts/run-playbook.sh validate-step3.yml
+```
+
+The current membership check runs on `etcd-1` (certs live in `/etc/etcd/`,
+not `/etc/kubernetes/pki/etcd/`):
+
+```bash
+ETCDCTL_API=3 /usr/local/bin/etcdctl \
+  --endpoints=https://10.30.0.10:2379,https://10.30.4.10:2379,https://10.30.8.10:2379 \
+  --cacert=/etc/etcd/ca.crt \
+  --cert=/etc/etcd/healthcheck-client.crt \
+  --key=/etc/etcd/healthcheck-client.key \
+  member list -w table
+```
+
+For 5 members add `https://10.30.0.11:2379,https://10.30.4.11:2379` to
+`--endpoints`.
+
+### 4.5 Teardown
+
+```bash
+terraform destroy
+```
+
+If destroy fails on the Ansible transfer bucket with `BucketNotEmpty` (one
+delete marker per object after a few runs), clear the versions and markers, then
+re-run destroy:
+
+```bash
+.venv/bin/python - <<'S3CLEAN'
+import boto3
+s3 = boto3.client("s3", region_name="ap-southeast-2")
+bucket = "poc2-ansible-transfer-163458440178-ap-southeast-2"
+while True:
+    page = s3.list_object_versions(Bucket=bucket, MaxKeys=1000)
+    objs = [{"Key": o["Key"], "VersionId": o["VersionId"]}
+            for o in page.get("Versions", []) + page.get("DeleteMarkers", [])]
+    if not objs:
+        break
+    for i in range(0, len(objs), 1000):
+        s3.delete_objects(Bucket=bucket, Delete={"Objects": objs[i:i+1000], "Quiet": True})
+S3CLEAN
+terraform destroy
+```
+
+The Terraform state bucket `tf-statefile-bucket-29111999-new` is the persistent
+backend and is intentionally left in place.
 
 ### Recovering from a failed run
 
@@ -194,12 +287,12 @@ reused for the play (`ControlMaster`/`ControlPersist`), with `pipelining = True`
 
 | Playbook | Hosts | Effect |
 |---|---|---|
-| `prepare.yml` | all 8 | base packages, `overlay`/`br_netfilter`, bridge and forwarding sysctls, swap assertion |
-| `kube-packages.yml` | 5 cluster nodes | containerd 2.2.2 (`SystemdCgroup`, `pause:3.10.2`, asserted), kubeadm/kubelet/kubectl 1.36.8 (version-asserted, held) |
+| `prepare.yml` | all 7 | base packages, `overlay`/`br_netfilter`, bridge and forwarding sysctls, swap assertion |
+| `kube-packages.yml` | 4 cluster nodes (3 CP + 1 worker) | containerd 2.2.2 (`SystemdCgroup`, `pause:3.10.2`, asserted), kubeadm/kubelet/kubectl 1.36.8 (version-asserted, held) |
 | `etcd-pki.yml` | controller | CA (RSA-4096, 10y) + per-member server/peer + client certs (5y) into `.pki/` |
 | `etcd.yml` | 3 etcd nodes | systemd etcd 3.7.4, mTLS, `initial-cluster`, then waits for quorum health |
 | `control-plane.yml` | `control_plane[0]`, then rest | `kubeadm init --skip-phases=addon/kube-proxy`, fetch reusable PKI to `.state/cp-pki/`, then two joins with that PKI pre-placed |
-| `workers.yml` | 2 workers | `kubeadm join` with the pinned token and CA hash |
+| `workers.yml` | 1 worker | `kubeadm join` with the pinned token and CA hash |
 | `cilium.yml` | `control_plane[0]` | Helm 4.3.3, Cilium 1.20.5, `kubeProxyReplacement=true`, `ipam.mode=kubernetes` |
 | `validate.yml` | `control_plane[0]` + controller | the Step 2 gate (below) |
 | `argocd.yml` | `control_plane[0]` | Helm 4.3.3, Argo CD chart 10.20.9, AppProject + Application pointing at `charts/poc2-demo` |
@@ -215,11 +308,12 @@ reused for the play (`ControlMaster`/`ControlPersist`), with `pipelining = True`
 scripts/validate-step1.sh
 ```
 
-Asserts: 8 instances running in their planned private subnet with no public IP;
-no `0.0.0.0/0` ingress and no SSH rule; expected 8472/4240/10250/6443/2380 rules;
-8/8 nodes `Online` in SSM (waits for registration); NAT egress from one node per
-role; cloud-init marker on all 8; NLB internal, cross-zone, one listener on 6443,
-3 registered targets.
+Asserts: all planned nodes (7 with `etcd_count = 3`, 9 with `etcd_count = 5`)
+running in their planned private subnet with no public IP; no `0.0.0.0/0`
+ingress and no SSH rule; expected 8472/4240/10250/6443/2380 rules; every node
+`Online` in SSM (waits for registration); NAT egress from one node per role;
+cloud-init marker on every node; NLB internal, cross-zone, one listener on
+6443, 3 registered targets.
 
 The targets are `unhealthy` until Step 2 brings up kube-apiserver. The script
 reports that as `INFO`, not a failure.
@@ -457,8 +551,10 @@ Certificate lifetimes are set in `00-static.yml`: CA `+3650d`, leaves `+1825d`.
 - **`group_vars` must be adjacent to the playbooks** — that is why playbooks
   live at `ansible/` root, not in a `playbooks/` subdirectory.
 - **SSM is slow.** Prefer few, coarse tasks; `forks` is set to 8.
-- **vCPU quota is exactly consumed** (8 × 2 vCPU = 16). Any other instance in
-  `ap-southeast-2` makes `apply` fail. Step 4 needs 20 vCPU and the quota has been raised to 24.
+- **vCPU quota**: every node is 2 vCPU, so the baseline is 14 vCPU (7 nodes)
+  and Step 4 is 18 vCPU (9 nodes). The Standard On-Demand quota
+  (`L-1216C47A`, `ap-southeast-2`) is 24; any other instances in the region
+  count against it.
 
 ---
 
@@ -477,7 +573,7 @@ This file is part of the deliverable, not an afterthought.
   check, or the run order.
 - When a step's gate passes, update the status line in section 1 and record the
   verified versions.
-- When a new gotcha costs time, add it to section 9 immediately.
+- When a new gotcha costs time, add it to section 10 immediately.
 - `AGENTS.md` points here, so future agent runs are expected to maintain it.
 
 ---
@@ -553,9 +649,9 @@ scripts/run-playbook.sh validate-step4.yml -e phase=4c
 
 ### Gotchas
 
-- **vCPU quota**: adding the two `t3.small` nodes takes the account from 16 to
-  20 vCPU. The Standard On-Demand quota (`L-1216C47A`, `ap-southeast-2`) must be
-  raised to at least 20 before `terraform apply` can succeed.
+- **vCPU quota**: adding the two `t3.small` nodes takes the account from 14 to
+  18 vCPU. The Standard On-Demand quota (`L-1216C47A`, `ap-southeast-2`) is 24,
+  so the scale-up fits; any other instances in the region count against it.
 - **Host names in playbooks are inventory names** (`poc2-etcd-1`, `poc2-etcd-5`),
   not Terraform keys (`etcd-1`, `etcd-5`).
 - **Do not run `etcd.yml` after scaling up.** It is guarded to the bootstrap
